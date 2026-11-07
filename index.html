@@ -153,9 +153,13 @@
         #r-note { width: 100%; }
 
         /* 電子票證扣款勾選列 */
-        .transit-deduction-option { margin: 0 20px 20px; padding: 14px 16px; border: 1.5px solid #b9dff3; border-radius: 14px; background: #f0f9ff; }
+        .transit-deduction-option { margin: 0 20px 12px; padding: 14px 16px; border: 1.5px solid #b9dff3; border-radius: 14px; background: #f0f9ff; }
         .transit-deduction-option label { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 16px; font-weight: 900; color: #075985; cursor: pointer; }
         .transit-deduction-option input { width: 22px; height: 22px; accent-color: #0284c7; flex: 0 0 auto; }
+        /* LINE Pay Money 開啟選項：置於電子票證選項正下方，預設不勾選。 */
+        .linepay-launch-option { margin: 0 20px 20px; padding: 14px 16px; border: 1.5px solid #a7d9b5; border-radius: 14px; background: #ecfdf3; }
+        .linepay-launch-option label { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 16px; font-weight: 900; color: #166534; cursor: pointer; }
+        .linepay-launch-option input { width: 22px; height: 22px; accent-color: #15803d; flex: 0 0 auto; }
 
         #v-keypad { position: fixed; bottom: 0; left: 0; width: 100%; background: #DFE4EA; padding: 15px 15px 40px 15px; display: none; grid-template-columns: repeat(4, 1fr); gap: 10px; z-index: 1500; box-shadow: 0 -10px 40px rgba(0,0,0,.2); border-radius: 30px 30px 0 0; }
         .key { background: #fff; border: none; padding: 20px 0; font-size: 26px; font-weight: 900; color: #2F3640; border-radius: 16px; box-shadow: 0 4px 0 #CED6E0; cursor: pointer; transition: all 0.1s; display: flex; justify-content: center; align-items: center; }
@@ -385,6 +389,10 @@
             <label><input type="checkbox" id="r-send-to-transit"> 將這筆支出帶入電子票證管家扣款</label>
         </div>
 
+        <div id="r-linepay-launch-option" class="linepay-launch-option" style="display:none;">
+            <label><input type="checkbox" id="r-open-linepay"> 新增帳目後開啟 Line Pay Money</label>
+        </div>
+
         <div id="r-area-tra" class="form-row form-group" style="display:none;">
             <div style="flex:1; min-width:0;"><label>轉出帳戶</label><select id="r-acc-out"></select></div>
             <div style="flex:1; min-width:0;"><label>轉入帳戶</label><select id="r-acc-in"></select></div>
@@ -547,7 +555,6 @@
         const TRANSIT_REQUEST_PREFIX = 'tcuteblue:ledger-transit:request:';
         const TRANSIT_LAST_REQUEST_KEY = 'tcuteblue:ledger-transit:last-request-id';
         const TRANSIT_APP_URL = 'https://tcuteblue.github.io/THHJCB/';
-        let transitHandoffInProgress = false; // 防止同一筆帳目重複啟動交接
 
         function makeExternalRequestId() {
             try { if (window.crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (e) {}
@@ -602,82 +609,6 @@
             } else {
                 // 若瀏覽器封鎖新分頁，改在目前頁面開啟；帳目已先保存，不會遺失。
                 window.location.assign(targetUrl);
-            }
-        }
-
-
-        // 個人雲帳本 → 電子票證：交接期間顯示全畫面進度，避免等待 GAS 時看起來像沒有反應。
-        function ensureLedgerTransitProgress() {
-            let style = document.getElementById('ledger-transit-progress-style');
-            if (!style) {
-                style = document.createElement('style');
-                style.id = 'ledger-transit-progress-style';
-                style.textContent = `
-                    #ledger-transit-progress{position:fixed;inset:0;z-index:99999;display:none;align-items:center;justify-content:center;padding:22px;background:rgba(15,23,42,.52);backdrop-filter:blur(5px)}
-                    #ledger-transit-progress .ltp-card{width:min(360px,100%);padding:26px 22px 22px;border-radius:22px;background:#fff;box-shadow:0 18px 55px rgba(0,0,0,.24);text-align:center;color:#1e293b}
-                    #ledger-transit-progress .ltp-spinner{width:48px;height:48px;margin:0 auto 17px;border:5px solid #dbeafe;border-top-color:#2563eb;border-radius:50%;animation:ltp-spin .8s linear infinite}
-                    #ledger-transit-progress .ltp-title{font-size:18px;font-weight:800;line-height:1.45;margin-bottom:8px}
-                    #ledger-transit-progress .ltp-detail{font-size:14px;line-height:1.65;color:#64748b;white-space:pre-line}
-                    #ledger-transit-progress .ltp-track{height:7px;border-radius:99px;background:#e2e8f0;overflow:hidden;margin-top:19px}
-                    #ledger-transit-progress .ltp-bar{height:100%;width:28%;border-radius:99px;background:linear-gradient(90deg,#60a5fa,#2563eb);transition:width .25s ease}
-                    @keyframes ltp-spin{to{transform:rotate(360deg)}}
-                `;
-                document.head.appendChild(style);
-            }
-            let box = document.getElementById('ledger-transit-progress');
-            if (!box) {
-                box = document.createElement('div');
-                box.id = 'ledger-transit-progress';
-                box.setAttribute('role', 'status');
-                box.setAttribute('aria-live', 'polite');
-                box.innerHTML = `<div class="ltp-card"><div class="ltp-spinner"></div><div class="ltp-title"></div><div class="ltp-detail"></div><div class="ltp-track"><div class="ltp-bar"></div></div></div>`;
-                document.body.appendChild(box);
-            }
-            return box;
-        }
-
-        function showLedgerTransitProgress(title, detail, step = 1) {
-            const box = ensureLedgerTransitProgress();
-            box.querySelector('.ltp-title').textContent = title || '正在處理';
-            box.querySelector('.ltp-detail').textContent = detail || '請稍候，請勿關閉畫面。';
-            box.querySelector('.ltp-bar').style.width = `${Math.max(12, Math.min(100, Number(step) * 34))}%`;
-            box.style.display = 'flex';
-        }
-
-        function hideLedgerTransitProgress() {
-            const box = document.getElementById('ledger-transit-progress');
-            if (box) box.style.display = 'none';
-        }
-
-        // 新分頁尚未完成 GAS 交接時不再留白，先顯示可理解的等待畫面。
-        function setTransitPopupProgress(popup, title, detail, state = 'loading') {
-            if (!popup || popup.closed) return;
-            try {
-                const doc = popup.document;
-                if (!doc.getElementById('ledger-transit-popup')) {
-                    doc.open();
-                    doc.write(`<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>正在準備電子票證扣款</title><style>
-                        *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:22px;background:#eff6ff;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;color:#1e293b}.card{width:min(380px,100%);padding:30px 24px;border-radius:22px;background:#fff;text-align:center;box-shadow:0 18px 48px rgba(30,64,175,.14)}.spinner{width:50px;height:50px;margin:0 auto 18px;border:5px solid #dbeafe;border-top-color:#2563eb;border-radius:50%;animation:spin .8s linear infinite}.title{font-size:19px;font-weight:800;line-height:1.5}.detail{margin-top:9px;font-size:14px;line-height:1.7;color:#64748b;white-space:pre-line}.hint{margin-top:20px;font-size:12px;color:#94a3b8}@keyframes spin{to{transform:rotate(360deg)}}button{margin-top:20px;border:0;border-radius:12px;padding:10px 20px;background:#2563eb;color:white;font-size:14px;font-weight:700}
-                    </style></head><body><main class="card" id="ledger-transit-popup"><div class="spinner"></div><div class="title" id="ltp-title"></div><div class="detail" id="ltp-detail"></div><div class="hint" id="ltp-hint">正在與雲端交接服務連線，請不要關閉此頁。</div><button id="ltp-close" style="display:none" onclick="window.close()">關閉此頁</button></main></body></html>`);
-                    doc.close();
-                }
-                const titleEl = doc.getElementById('ltp-title');
-                const detailEl = doc.getElementById('ltp-detail');
-                const spinner = doc.querySelector('.spinner');
-                const hint = doc.getElementById('ltp-hint');
-                const closeBtn = doc.getElementById('ltp-close');
-                if (titleEl) titleEl.textContent = title || '';
-                if (detailEl) detailEl.textContent = detail || '';
-                if (state === 'error') {
-                    if (spinner) spinner.style.display = 'none';
-                    if (hint) hint.textContent = '帳目已保存在個人雲帳本；本次尚未完成電子票證扣款。';
-                    if (closeBtn) closeBtn.style.display = 'inline-block';
-                } else if (state === 'done') {
-                    if (spinner) spinner.style.display = 'none';
-                    if (hint) hint.textContent = '即將切換到電子票證管家。';
-                }
-            } catch (e) {
-                // 瀏覽器不允許操作新分頁時，仍由帳本原頁面的進度畫面提示。
             }
         }
 
@@ -1370,6 +1301,7 @@
 
             $('m-record-title').innerText = '複製新增';
             $('r-send-to-transit').checked = false;
+            $('r-open-linepay').checked = false;
             $('btn-modal-del').style.display = 'none';
             hideNoteSuggestions();
             updBal();
@@ -1385,6 +1317,7 @@
             $('r-date').value = getDefaultDateStr();
             $('r-note').value='';
             $('r-send-to-transit').checked = false;
+            $('r-open-linepay').checked = false;
             
             const lastExpenseCategory = getLastCategoryForType(rTyp);
             formMainCat = lastExpenseCategory.mainCat;
@@ -1422,6 +1355,7 @@
             $('r-date').value = rec.date;
             $('r-note').value = rec.note ? rec.note : '';
             $('r-send-to-transit').checked = false;
+            $('r-open-linepay').checked = false;
 
             const opts = sets.a.map(a=>`<option value="${a}">${a}</option>`).join('');
             $('r-acc').innerHTML = opts; $('r-acc-out').innerHTML = opts; $('r-acc-in').innerHTML = opts;
@@ -1464,6 +1398,11 @@
             const showTransitOption = rTyp === 'expense' && !editingRecordId;
             $('r-transit-deduction-option').style.display = showTransitOption ? 'block' : 'none';
             if (!showTransitOption) $('r-send-to-transit').checked = false;
+
+            // LINE Pay 選項只在新增帳目時顯示；收入、支出及轉帳均可使用，編輯舊帳目時隱藏。
+            const showLinePayOption = !editingRecordId;
+            $('r-linepay-launch-option').style.display = showLinePayOption ? 'block' : 'none';
+            if (!showLinePayOption) $('r-open-linepay').checked = false;
         }
 
         function updBal() {
@@ -1748,16 +1687,9 @@
 
             const timestamp = nowIso();
             const shouldSendToTransit = !editingRecordId && rTyp === 'expense' && $('r-send-to-transit').checked;
-            if (shouldSendToTransit && transitHandoffInProgress) {
-                toast('電子票證扣款交接正在處理，請勿重複儲存');
-                return;
-            }
-            if (shouldSendToTransit) transitHandoffInProgress = true;
-            // 先開啟可見的等待頁，避免 GAS 處理期間新分頁一片空白。
+            const shouldOpenLinePay = !editingRecordId && $('r-open-linepay').checked;
+            // 在使用者點擊儲存的同步流程先開空白分頁，避免等待 GAS 回應後才 window.open 被瀏覽器封鎖。
             const transitWindow = shouldSendToTransit ? window.open('about:blank', '_blank') : null;
-            if (shouldSendToTransit && transitWindow) {
-                setTransitPopupProgress(transitWindow, '正在準備電子票證扣款', '帳目正在保存，接著會建立雲端交接資料。');
-            }
             let newlyCreatedRecord = null;
             if (editingRecordId) {
                 let idx = db.findIndex(r => r.id === editingRecordId);
@@ -1795,36 +1727,25 @@
             // 先完成帳本本機保存，再建立跨程式請求；只有新增支出且有勾選時才會執行。
             if (shouldSendToTransit && newlyCreatedRecord) {
                 let request = null;
-                let handoffSucceeded = false;
                 try {
-                    showLedgerTransitProgress('帳目已儲存', '正在建立雲端扣款交接資料，完成後會自動開啟電子票證管家。', 1);
-                    setTransitPopupProgress(transitWindow, '帳目已儲存', '正在建立雲端扣款交接資料，請稍候。');
-                    await new Promise(resolve => setTimeout(resolve, 35)); // 讓進度畫面先完成繪製
                     request = saveTransitDeductionRequest(newlyCreatedRecord);
-                    showLedgerTransitProgress('正在傳送扣款資料', '正在將金額、明細及日期安全交接給電子票證管家。', 2);
-                    setTransitPopupProgress(transitWindow, '正在傳送扣款資料', '正在連線雲端交接服務，請稍候。');
+                    toast('帳目已儲存，正在準備電子票證扣款');
                     await callLedgerGas({ action: 'create_transit_handoff', request });
-                    showLedgerTransitProgress('交接資料已準備完成', '正在開啟電子票證管家，接著請選擇要扣款的電子票證。', 3);
-                    setTransitPopupProgress(transitWindow, '交接資料已準備完成', '正在開啟電子票證管家，接著請選擇要扣款的電子票證。', 'done');
                     openTransitAppForRequest(request.requestId, transitWindow);
-                    handoffSucceeded = true;
-                    setTimeout(hideLedgerTransitProgress, 1600);
                 } catch (err) {
-                    const message = err && err.message ? err.message : '請檢查網路後重試';
-                    setTransitPopupProgress(transitWindow, '扣款交接沒有完成', message, 'error');
-                    showLedgerTransitProgress('帳目已儲存，但交接未完成', message + '\n這筆帳目仍保留在個人雲帳本，尚未執行電子票證扣款。', 2);
-                    toast('帳目已儲存，但電子票證交接未建立：' + message);
-                    setTimeout(hideLedgerTransitProgress, 4200);
-                } finally {
-                    transitHandoffInProgress = false;
-                    if (!handoffSucceeded && !transitWindow) {
-                        // 沒有開啟新分頁時，讓原頁的錯誤提示保留一段時間後自動收起。
-                        setTimeout(hideLedgerTransitProgress, 4200);
-                    }
+                    if (transitWindow && !transitWindow.closed) transitWindow.close();
+                    const handoffErrorMessage = '帳目已儲存，但電子票證交接未建立：' + (err.message || '請檢查網路後重試');
+                    // 若同時勾選 LINE Pay，先讓使用者看見交接失敗原因，再依其選項開啟 LINE Pay。
+                    if (shouldOpenLinePay) alert(handoffErrorMessage);
+                    else toast(handoffErrorMessage);
                 }
-            } else if (shouldSendToTransit) {
-                transitHandoffInProgress = false;
-                if (transitWindow && !transitWindow.closed) setTransitPopupProgress(transitWindow, '帳目已儲存', '未能產生扣款資料，請回到個人雲帳本檢查。', 'error');
+            }
+
+            // 與家用雲帳本一致：只在帳目新增並完成本機儲存後才開啟 LINE Pay Money。
+            // 若同時勾選電子票證，電子票證會先在預開分頁接手，接著目前頁面開啟 LINE Pay。
+            if (shouldOpenLinePay) {
+                $('r-open-linepay').checked = false;
+                window.location.href = 'https://line.me/R/pay/';
             }
         }
 
