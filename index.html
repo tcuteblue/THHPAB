@@ -2612,6 +2612,7 @@ let embeddedTicketSelectedCardId = null;
 let embeddedTicketSyncPromise = null;
 let embeddedTicketCloudReadAt = '';
 let embeddedTicketLastCloudRefreshSucceeded = false;
+let embeddedTicketConfirming = false;
 
 function embeddedTicketQueueKey() {
   if (typeof EMBEDDED_TICKET_QUEUE_KEY === 'function') return EMBEDDED_TICKET_QUEUE_KEY();
@@ -2959,6 +2960,7 @@ function embeddedTicketEnsureModal() {
     #embedded-ticket-pay-modal .etp-actions{display:flex;gap:9px;margin-top:14px}
     #embedded-ticket-pay-modal .etp-actions button{flex:1;border:0;border-radius:11px;padding:13px 10px;font-size:15px;font-weight:800;cursor:pointer}
     #embedded-ticket-pay-modal .etp-cancel{background:#e2e8f0;color:#334155}
+    #embedded-ticket-pay-modal .etp-cancel-request{background:#fff1f2;color:#be123c;border:1px solid #fecdd3}
     #embedded-ticket-pay-modal .etp-confirm{background:#2563eb;color:#fff}
     #embedded-ticket-pay-modal .etp-confirm:disabled{opacity:.45;cursor:not-allowed}
     #embedded-ticket-queue-badge{position:fixed;z-index:100400;right:14px;bottom:calc(18px + env(safe-area-inset-bottom));max-width:min(86vw,360px);border:0;border-radius:999px;background:#1d4ed8;color:#fff;padding:11px 16px;font-size:13px;font-weight:800;box-shadow:0 5px 20px rgba(15,23,42,.24);display:none;cursor:pointer}
@@ -2975,7 +2977,7 @@ function embeddedTicketEnsureModal() {
     <label class="etp-label" for="etp-memo">電子票證交易備註（可修改）</label>
     <input class="etp-memo" id="etp-memo" type="text" maxlength="300" />
     <div class="etp-status" id="etp-stale-note">餘額為本機最後保存的帳面餘額；離線時不代表雲端即時餘額。</div>
-    <div class="etp-actions"><button type="button" class="etp-cancel" id="etp-cancel">暫時關閉</button><button type="button" class="etp-confirm" id="etp-confirm" disabled>確認扣款</button></div>
+    <div class="etp-actions"><button type="button" class="etp-cancel" id="etp-cancel">暫時關閉</button><button type="button" class="etp-cancel-request" id="etp-cancel-request">取消這筆交接</button><button type="button" class="etp-confirm" id="etp-confirm" disabled>確認扣款</button></div>
   </div>`;
   document.body.appendChild(root);
   const badge = document.createElement('button');
@@ -2983,6 +2985,7 @@ function embeddedTicketEnsureModal() {
   badge.addEventListener('click', embeddedTicketHandleQueueBadge);
   document.body.appendChild(badge);
   root.querySelector('#etp-cancel').addEventListener('click', embeddedTicketCancelCurrent);
+  root.querySelector('#etp-cancel-request').addEventListener('click', embeddedTicketCancelPendingRequest);
   root.querySelector('#etp-confirm').addEventListener('click', embeddedTicketConfirmCurrent);
 }
 function embeddedTicketRenderQueueBadge() {
@@ -3134,7 +3137,7 @@ function embeddedTicketBuildTimestamp(dateString, timeZoneMode) {
   }
   return new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds()).toISOString();
 }
-async function embeddedTicketConfirmCurrent() {
+async function embeddedTicketConfirmCurrentImpl() {
   if (!embeddedTicketRequest || !embeddedTicketSnapshot || embeddedTicketSelectedCardId == null) return;
   const request = embeddedTicketRequest;
   const modeAllowed = await embeddedTicketIsAdvancedEnabled();
@@ -3203,6 +3206,52 @@ async function embeddedTicketConfirmCurrent() {
   setTimeout(() => flushEmbeddedTicketPendingTransactions(), 300);
   if (request.openLinePayAfterTicket === true) setTimeout(() => { window.location.href = 'https://line.me/R/pay/'; }, 250);
 }
+async function embeddedTicketConfirmCurrent() {
+  if (embeddedTicketConfirming) return;
+  embeddedTicketConfirming = true;
+  const cancelButton = document.getElementById('etp-cancel-request');
+  if (cancelButton) cancelButton.disabled = true;
+  try {
+    await embeddedTicketConfirmCurrentImpl();
+  } finally {
+    embeddedTicketConfirming = false;
+    if (cancelButton) cancelButton.disabled = false;
+  }
+}
+
+function embeddedTicketCancelPendingRequest() {
+  if (embeddedTicketConfirming) {
+    embeddedTicketShowNotice('扣款正在確認或保存，暫時不能取消交接。請等候結果。');
+    return;
+  }
+  const request = embeddedTicketRequest;
+  if (!request || !request.requestId) return embeddedTicketCloseModal();
+  const queued = embeddedTicketReadQueue().find(item => String(item.requestId) === String(request.requestId));
+  if (!queued || queued.status !== 'pending-select' || request.status === 'completed-local') {
+    embeddedTicketShowNotice('這筆交接已不在待執行狀態，不能取消；若已扣款，請至電子票證歷史紀錄確認。');
+    return;
+  }
+  const snapshot = embeddedTicketReadSnapshot();
+  const alreadyDebited = (snapshot?.transactions || []).some(tx =>
+    String(tx.externalRequestId || '') === String(request.requestId) ||
+    String(tx.externalTopupForRequestId || '') === String(request.requestId)
+  );
+  if (alreadyDebited) {
+    embeddedTicketShowNotice('已找到這筆交接對應的電子票證交易，為避免帳目不一致，不能取消。');
+    return;
+  }
+  if (!confirm('確定取消這筆尚未執行的電子票證扣款交接？\n\n只會取消待處理交接；原本的帳目紀錄與金額都會保留，不會執行扣款。')) return;
+  try {
+    embeddedTicketRemoveQueueRequest(request.requestId);
+    embeddedTicketMarkSourceRecordStatus(request, 'cancelled', '');
+    embeddedTicketCloseModal();
+    embeddedTicketShowNotice('已取消這筆待執行的扣款交接。原帳目紀錄與金額均已保留，沒有執行電子票證扣款。');
+    embeddedTicketRenderQueueBadge();
+  } catch (e) {
+    embeddedTicketShowNotice('取消交接時發生問題，待處理資料仍可能保留。請重新開啟待選卡扣款確認狀態。');
+  }
+}
+
 function embeddedTicketCancelCurrent() {
   if (!embeddedTicketRequest) return embeddedTicketCloseModal();
   // 取消只代表暫時離開選卡畫面，不刪除本機請求；使用者可稍後從浮動按鈕繼續。
