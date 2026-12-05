@@ -3243,6 +3243,9 @@ function embeddedTicketEnsureModal() {
     <div class="etp-summary"><div style="font-size:12px;color:#64748b;font-weight:700">本次帳目金額</div><div class="etp-amount" id="etp-amount">NT$ 0</div><div id="etp-memo-summary" style="font-size:14px;margin-top:4px;overflow-wrap:anywhere"></div></div>
     <div id="etp-load-message" class="etp-status">正在讀取本機卡片資料…</div>
     <div class="etp-card-list" id="etp-card-list"></div>
+    <label class="etp-label" for="etp-date">電子票證扣款日期</label>
+    <input class="etp-memo" id="etp-date" type="date" />
+    <div style="font-size:12px;color:#64748b;margin-top:5px;">預設今天；電子票證交易日期與時間採台灣時間。原帳本日期不會因此改變。</div>
     <label class="etp-label" for="etp-memo">電子票證交易備註（可修改）</label>
     <input class="etp-memo" id="etp-memo" type="text" maxlength="300" />
     <div class="etp-status" id="etp-stale-note">餘額為本機最後保存的帳面餘額；離線時不代表雲端即時餘額。</div>
@@ -3253,6 +3256,14 @@ function embeddedTicketEnsureModal() {
   badge.type = 'button'; badge.id = 'embedded-ticket-queue-badge';
   badge.addEventListener('click', embeddedTicketHandleQueueBadge);
   document.body.appendChild(badge);
+  root.querySelector('#etp-date').addEventListener('change', event => {
+    const selected = String(event.target.value || '');
+    if (!embeddedTicketRequest || !embeddedTicketRequest.requestId) return;
+    try { embeddedTicketBuildTimestamp(selected, 'tw'); }
+    catch (e) { embeddedTicketShowNotice('扣款日期無效，請重新選擇。'); return; }
+    embeddedTicketRequest.ticketDate = selected;
+    try { embeddedTicketUpdateQueueRequest(embeddedTicketRequest.requestId, { ticketDate: selected, ticketTimeZone: 'Asia/Taipei' }); } catch (e) { embeddedTicketShowNotice('扣款日期暫存失敗；確認扣款時會再次嘗試保存，請勿在保存成功前關閉程式。'); }
+  });
   root.querySelector('#etp-cancel').addEventListener('click', embeddedTicketCancelCurrent);
   root.querySelector('#etp-cancel-request').addEventListener('click', embeddedTicketCancelPendingRequest);
   root.querySelector('#etp-confirm').addEventListener('click', embeddedTicketConfirmCurrent);
@@ -3422,11 +3433,16 @@ async function openEmbeddedTicketPayment(request, addToQueue = true) {
   if (addToQueue) enqueueEmbeddedTicketRequest(request);
   embeddedTicketRequest = request;
   embeddedTicketSelectedCardId = null;
+  const savedTicketDate = String(request.ticketDate || '');
+  const initialTicketDate = /^\d{4}-\d{2}-\d{2}$/.test(savedTicketDate) ? savedTicketDate : embeddedTicketTaiwanDateString();
+  request.ticketDate = initialTicketDate;
+  try { embeddedTicketUpdateQueueRequest(request.requestId, { ticketDate: initialTicketDate, ticketTimeZone: 'Asia/Taipei' }); } catch (dateSaveError) { console.warn('扣款日期暫存失敗，確認扣款前會再次驗證：', dateSaveError); }
   const root = document.getElementById('embedded-ticket-pay-modal');
   root.style.display = 'flex';
   document.getElementById('etp-amount').textContent = 'NT$ ' + Number(request.amount).toLocaleString();
   document.getElementById('etp-memo-summary').textContent = request.memo || '（沒有項目說明）';
   document.getElementById('etp-memo').value = request.memo || '';
+  document.getElementById('etp-date').value = initialTicketDate;
   document.getElementById('etp-sub').textContent = `來源：${request.sourceApp}｜帳目日期：${request.date}\n帳目已保存在本機；選卡扣款也會先保存本機。`;
 
   // 先立即顯示本機快取，不等待網路或 GAS。只有沒有本機卡片時才顯示載入狀態。
@@ -3512,19 +3528,21 @@ function embeddedTicketRenderCards() {
   });
   if (!cards.length) embeddedTicketSetLoading('目前沒有可使用的卡片。');
 }
+function embeddedTicketTaiwanDateString(dateObj = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(dateObj);
+  const get = type => String((parts.find(p => p.type === type) || {}).value || '').padStart(2, '0');
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
 function embeddedTicketBuildTimestamp(dateString, timeZoneMode) {
   const match = String(dateString || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) throw new Error('帳目日期格式不正確。');
+  if (!match) throw new Error('電子票證扣款日期格式不正確。');
   const y = Number(match[1]), m = Number(match[2]), d = Number(match[3]);
   const check = new Date(Date.UTC(y, m - 1, d));
-  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) throw new Error('帳目日期無效。');
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) throw new Error('電子票證扣款日期無效。');
   const now = new Date();
-  if (timeZoneMode === 'tw') {
-    const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(now);
-    const get = type => Number((parts.find(p => p.type === type) || {}).value || 0);
-    return new Date(Date.UTC(y, m - 1, d, get('hour') - 8, get('minute'), get('second'), now.getMilliseconds())).toISOString();
-  }
-  return new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds()).toISOString();
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(now);
+  const get = type => Number((parts.find(p => p.type === type) || {}).value || 0);
+  return new Date(Date.UTC(y, m - 1, d, get('hour') - 8, get('minute'), get('second'), now.getMilliseconds())).toISOString();
 }
 async function embeddedTicketConfirmCurrentImpl() {
   if (!embeddedTicketRequest || !embeddedTicketSnapshot || embeddedTicketSelectedCardId == null) return;
@@ -3549,7 +3567,18 @@ async function embeddedTicketConfirmCurrentImpl() {
     flushEmbeddedTicketPendingTransactions();
     return;
   }
-  const timestamp = embeddedTicketBuildTimestamp(request.date, request.timeZone || 'tw');
+  const ticketDateInput = document.getElementById('etp-date');
+  const ticketDate = String(ticketDateInput && ticketDateInput.value || request.ticketDate || embeddedTicketTaiwanDateString());
+  let timestamp;
+  try { timestamp = embeddedTicketBuildTimestamp(ticketDate, 'tw'); }
+  catch (dateError) { embeddedTicketSetLoading(dateError.message || '請選擇有效的扣款日期。'); return; }
+  request.ticketDate = ticketDate;
+  let ticketDateSaved = false;
+  try { ticketDateSaved = embeddedTicketUpdateQueueRequest(request.requestId, { ticketDate, ticketTimeZone: 'Asia/Taipei' }); } catch (dateSaveError) { console.warn('扣款日期保存失敗：', dateSaveError); }
+  if (!ticketDateSaved) {
+    embeddedTicketSetLoading('扣款日期未能安全保存，為避免產生無法復原的交易，已停止扣款。');
+    return;
+  }
   const memo = String(document.getElementById('etp-memo').value || '').trim();
   const debitId = 'ledger_' + String(request.requestId) + '_debit';
   if (next.transactions.some(tx => String(tx.id) === debitId)) {
@@ -3582,7 +3611,7 @@ async function embeddedTicketConfirmCurrentImpl() {
   }
   next.lastLedgerLocalUpdateAt = new Date().toISOString();
   const recoveryTransactions = next.transactions.filter(tx => tx && (String(tx.externalRequestId || '') === String(request.requestId) || String(tx.externalTopupForRequestId || '') === String(request.requestId))).map(tx => ({ ...tx, ledgerCloudPending: true }));
-  const recovery = { version: 1, cardId: String(card.id), cardName: String(card.name || ''), balanceBefore: before, balanceAfter: Number(card.balance), transactions: recoveryTransactions, preparedAt: new Date().toISOString() };
+  const recovery = { version: 1, cardId: String(card.id), cardName: String(card.name || ''), balanceBefore: before, balanceAfter: Number(card.balance), ticketDate, ticketTimeZone: 'Asia/Taipei', transactions: recoveryTransactions, preparedAt: new Date().toISOString() };
   let recoveryPrepared = false;
   try {
     if (!embeddedTicketUpdateQueueRequest(request.requestId, { status: 'local-commit-prepared', transactionId: debitId, cardId: String(card.id), cardName: String(card.name || ''), recovery })) {
