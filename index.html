@@ -161,20 +161,20 @@
         .linepay-launch-option label { color: #166534; }
         .linepay-launch-option input { width: 22px; height: 22px; accent-color: #15803d; flex: 0 0 auto; }
 
-        #v-keypad { position: fixed; bottom: 0; left: 0; width: 100%; background: #DFE4EA; padding: 15px 15px 40px 15px; display: none; grid-template-columns: repeat(4, 1fr); gap: 10px; z-index: 1500; box-shadow: 0 -10px 40px rgba(0,0,0,.2); border-radius: 30px 30px 0 0; }
-        .key { background: #fff; border: none; padding: 20px 0; font-size: 26px; font-weight: 900; color: #2F3640; border-radius: 16px; box-shadow: 0 4px 0 #CED6E0; cursor: pointer; transition: all 0.1s; display: flex; justify-content: center; align-items: center; }
-        .key:active { box-shadow: 0 0 0 #CED6E0; transform: translateY(4px); background: #f1f2f6; }
-        
-        .key-op-math { background: #f8e5cc; color: #d35400; font-size: 24px; box-shadow: 0 4px 0 #e67e22; }
-        .key-op-math:active { box-shadow: 0 0 0 #e67e22; background: #fbd6a6; }
-        
-        .key-op-del { background: #ffcccc; color: #c0392b; box-shadow: 0 4px 0 #e74c3c; }
-        .key-op-del:active { box-shadow: 0 0 0 #e74c3c; background: #ffb3b3; }
-        
-        .key-act { background: var(--primary); color: #fff; box-shadow: 0 4px 0 var(--primary-dark); font-size: 22px; grid-row: span 2; }
-        .key-act:active { box-shadow: 0 0 0 var(--primary-dark); background: var(--primary-dark); }
-        .key-act.is-calc { background: var(--income); box-shadow: 0 4px 0 #189855; }
-        .key-act.is-calc:active { box-shadow: 0 0 0 #189855; background: #189855; }
+        /* 金額計算機：沿用個人雲帳本原本的灰、橘、紅與主題色，改為五排四欄底部浮動面板。 */
+        #v-keypad { position:fixed; left:50%; bottom:0; transform:translateX(-50%); width:min(540px,100%); box-sizing:border-box; background:#DFE4EA; padding:8px 12px calc(8px + env(safe-area-inset-bottom)); display:none; grid-template-columns:repeat(4,minmax(0,1fr)); grid-template-rows:repeat(5,42px); gap:5px; z-index:100500; box-shadow:0 -10px 40px rgba(0,0,0,.2); border-radius:18px 18px 0 0; }
+        .key { min-width:0; width:100%; height:100%; box-sizing:border-box; background:#fff; border:1px solid #d5dce5; padding:0; font-size:20px; font-weight:900; color:#2F3640; border-radius:10px; box-shadow:0 2px 0 #CED6E0; cursor:pointer; transition:all .1s; display:flex; justify-content:center; align-items:center; touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
+        .key:active { box-shadow:0 0 0 #CED6E0; transform:translateY(2px); background:#f1f2f6; }
+        .key-op-math { background:#f8e5cc; color:#d35400; font-size:21px; border-color:#edc89e; box-shadow:0 2px 0 #e67e22; }
+        .key-op-math:active { box-shadow:0 0 0 #e67e22; background:#fbd6a6; }
+        .key-op-del { background:#ffcccc; color:#c0392b; border-color:#f0a9a9; box-shadow:0 2px 0 #e74c3c; }
+        .key-op-del:active { box-shadow:0 0 0 #e74c3c; background:#ffb3b3; }
+        .key-act { grid-column:4; grid-row:4 / span 2; background:var(--primary); color:#fff; border-color:var(--primary-dark); box-shadow:0 2px 0 var(--primary-dark); font-size:17px; white-space:nowrap; }
+        .key-act:active { box-shadow:0 0 0 var(--primary-dark); background:var(--primary-dark); }
+        .key-act.is-calc { background:var(--income); border-color:#189855; box-shadow:0 2px 0 #189855; font-size:22px; }
+        .key-act.is-calc:active { box-shadow:0 0 0 #189855; background:#189855; }
+        @media(max-height:700px){ #v-keypad{grid-template-rows:repeat(5,36px);gap:4px;padding-top:6px;} .key{font-size:18px;} .key-act{font-size:15px;} .key-act.is-calc{font-size:20px;} }
+        @media(max-width:420px){ #v-keypad{padding-left:9px;padding-right:9px;} }
 
         #toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: rgba(47,54,64,.95); color: #fff; padding: 16px 30px; border-radius: 30px; font-size: 18px; font-weight: 900; opacity: 0; pointer-events: none; transition: opacity .3s; z-index: 9999; box-shadow: 0 6px 20px rgba(0,0,0,.25); white-space: nowrap; max-width: 90%; overflow: hidden; text-overflow: ellipsis; }
         
@@ -524,31 +524,27 @@
         <button class="btn-main btn-record" style="width:calc(100% - 40px); margin:20px; padding:18px; border-radius:18px; font-size:18px;" onclick="addAcc()">➕ 新增帳戶</button>
     </div>
 
-    <!-- 終極版：附帶四則運算、歸零、倒退的計算機鍵盤 -->
-    <div id="v-keypad">
-        <button class="key key-op-del" onclick="kp('clear')">C</button>
-        <button class="key key-op-math" onclick="kp('÷')">÷</button>
-        <button class="key key-op-math" onclick="kp('×')">×</button>
-        <button class="key key-op-del" onclick="kp('del')">⌫</button>
-        
-        <button class="key" onclick="kp('7')">7</button>
-        <button class="key" onclick="kp('8')">8</button>
-        <button class="key" onclick="kp('9')">9</button>
-        <button class="key key-op-math" onclick="kp('-')">-</button>
-        
-        <button class="key" onclick="kp('4')">4</button>
-        <button class="key" onclick="kp('5')">5</button>
-        <button class="key" onclick="kp('6')">6</button>
-        <button class="key key-op-math" onclick="kp('+')">+</button>
-        
-        <button class="key" onclick="kp('1')">1</button>
-        <button class="key" onclick="kp('2')">2</button>
-        <button class="key" onclick="kp('3')">3</button>
-        <button class="key key-act" id="kp-btn-done" onclick="handleKeypadDone()">完成</button>
-        
-        <button class="key" onclick="kp('00')">00</button>
-        <button class="key" onclick="kp('0')">0</button>
-        <button class="key" onclick="kp('.')">.</button>
+    <!-- 五排四欄金額計算機；算式直接顯示於上方原金額欄。 -->
+    <div id="v-keypad" role="region" aria-label="金額計算機">
+        <button type="button" class="key key-op-math" onclick="kp('÷')">÷</button>
+        <button type="button" class="key key-op-math" onclick="kp('×')">×</button>
+        <button type="button" class="key key-op-math" onclick="kp('-')">−</button>
+        <button type="button" class="key key-op-math" onclick="kp('+')">＋</button>
+        <button type="button" class="key" onclick="kp('7')">7</button>
+        <button type="button" class="key" onclick="kp('8')">8</button>
+        <button type="button" class="key" onclick="kp('9')">9</button>
+        <button type="button" class="key key-op-del" onclick="kp('clear')">C</button>
+        <button type="button" class="key" onclick="kp('4')">4</button>
+        <button type="button" class="key" onclick="kp('5')">5</button>
+        <button type="button" class="key" onclick="kp('6')">6</button>
+        <button type="button" class="key key-op-del" onclick="kp('del')">⌫</button>
+        <button type="button" class="key" onclick="kp('1')">1</button>
+        <button type="button" class="key" onclick="kp('2')">2</button>
+        <button type="button" class="key" onclick="kp('3')">3</button>
+        <button type="button" class="key key-act" id="kp-btn-done" onclick="handleKeypadDone()">完成</button>
+        <button type="button" class="key" onclick="kp('00')">00</button>
+        <button type="button" class="key" onclick="kp('0')">0</button>
+        <button type="button" class="key" onclick="kp('.')">.</button>
     </div>
 
     <script>
@@ -801,6 +797,7 @@
         let pendingRecordAction = null;
         let cTime = 'month'; 
         let isCalculating = false;
+        let keypadSessionOpen = false, keypadOriginalValue = '0', keypadEvaluated = false;
 
         let curS = 1;
         try { history.replaceState({ s: 1, t: 'main' }, ''); } catch(e) {}
@@ -814,7 +811,7 @@
             if(e.state) { 
                 curS = e.state.s; 
                 if(e.state.t === 'main') closeAll(); 
-                else if(e.state.t === 'modal') { $('v-keypad').style.display='none'; $('r-amt-box').classList.remove('active'); hideNoteSuggestions(); } 
+                else if(e.state.t === 'modal') { closeKeypad(false, true); hideNoteSuggestions(); } 
             } 
             if (pendingRecordAction) {
                 const nextAction = pendingRecordAction;
@@ -836,22 +833,35 @@
             } 
         }
         
-        function closeAll() { document.querySelectorAll('.modal').forEach(m=>m.style.display='none'); if ($('m-record-actions')) $('m-record-actions').style.display='none'; recordActionId = null; $('v-keypad').style.display='none'; hideNoteSuggestions(); }
+        function closeAll() { closeKeypad(false, true); document.querySelectorAll('.modal').forEach(m=>m.style.display='none'); if ($('m-record-actions')) $('m-record-actions').style.display='none'; recordActionId = null; hideNoteSuggestions(); }
         function closeModal() {
             const visibleModals = [...document.querySelectorAll('.modal')].filter(m => getComputedStyle(m).display !== 'none');
             if (visibleModals.length) {
                 visibleModals.sort((a, b) => (parseInt(a.style.zIndex) ? parseInt(a.style.zIndex) : 1000) - (parseInt(b.style.zIndex) ? parseInt(b.style.zIndex) : 1000));
                 visibleModals[visibleModals.length - 1].style.display = 'none';
             }
-            $('v-keypad').style.display = 'none'; $('r-amt-box').classList.remove('active'); hideNoteSuggestions();
+            closeKeypad(false, true); hideNoteSuggestions();
             try { if (history.state ? history.state.t !== 'main' : false) history.back(); } catch(e) {}
         }
-        function closeKeypad() { 
-            try { if(history.state ? history.state.t==='keypad' : false) { history.back(); return; } } catch(e) {}
-            $('v-keypad').style.display='none'; $('r-amt-box').classList.remove('active'); 
+        function closeKeypad(commitValue = false, skipHistory = false) {
+            if (!commitValue && keypadSessionOpen) {
+                kpStr = keypadOriginalValue;
+                isCalculating = false;
+                keypadEvaluated = false;
+            }
+            keypadSessionOpen = false;
+            updateAmtUI();
+            $('v-keypad').style.display='none'; $('r-amt-box').classList.remove('active');
+            if (!skipHistory) { try { if(history.state ? history.state.t==='keypad' : false) history.back(); } catch(e) {} }
         }
         window.addEventListener('keydown', e => {
             if (e.key === 'Escape' && $('m-record-actions') && $('m-record-actions').style.display !== 'none') selectRecordAction('cancel');
+        });
+        // 切換到備註、日期、帳戶或其他表單欄位時，取消未完成算式並還原原金額。
+        document.addEventListener('focusin', event => {
+            if (!keypadSessionOpen) return;
+            const target = event.target;
+            if (target && target.matches && target.matches('input,select,textarea')) closeKeypad(false);
         });
 
         const toast = m => { const t=$('toast'); t.innerText=m; t.style.opacity=1; setTimeout(()=>t.style.opacity=0,3000); };
@@ -1681,143 +1691,159 @@
             if (input && document.activeElement === input) input.blur();
         }
 
-        function openKeypad() { 
+        function openKeypad() {
+            if (!keypadSessionOpen) {
+                keypadOriginalValue = kpStr;
+                keypadSessionOpen = true;
+                keypadEvaluated = false;
+            }
             $('v-keypad').style.display='grid';
-            $('r-amt-box').classList.add('active'); 
-            pushK(); 
+            $('r-amt-box').classList.add('active');
+            pushK();
             checkCalcStatus();
+            updateAmtUI();
         }
-        
+
         function formatCalcDisplay(str) {
-            return str.replace(/\+/g, ' + ').replace(/-/g, ' - ').replace(/×/g, ' × ').replace(/÷/g, ' ÷ ');
+            return String(str || '').replace(/([+\-×÷])/g, ' $1 ').trim();
+        }
+
+        function hasCalcBinaryOperator(expr) {
+            return /(?:\d|\.)[+\-×÷*/]/.test(String(expr || ''));
+        }
+
+        function evaluatePersonalAmountExpression(source) {
+            const text = String(source || '').replace(/,/g, '').replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-').replace(/\s+/g, '');
+            if (!text) return null;
+            if (text.length > 120) throw new Error('算式太長，請分段計算。');
+            const tokens = text.match(/(?:\d+\.?\d*|\.\d+)|[+\-*/]/g) || [];
+            if (tokens.join('') !== text) throw new Error('請使用數字及加、減、乘、除運算。');
+            let index = 0;
+            const peek = () => tokens[index];
+            const take = () => tokens[index++];
+            function primary() {
+                const token = take();
+                if (token === undefined || !/^(?:\d+\.?\d*|\.\d+)$/.test(token)) throw new Error('請輸入完整算式。');
+                const value = Number(token);
+                if (!Number.isFinite(value)) throw new Error('數字格式不正確。');
+                return value;
+            }
+            function unary() {
+                if (peek() === '+') { take(); return unary(); }
+                if (peek() === '-') { take(); return -unary(); }
+                return primary();
+            }
+            function term() {
+                let value = unary();
+                while (peek() === '*' || peek() === '/') {
+                    const op = take(), right = unary();
+                    if (op === '/' && right === 0) throw new Error('除數不能為 0。');
+                    value = op === '*' ? value * right : value / right;
+                }
+                return value;
+            }
+            function sum() {
+                let value = term();
+                while (peek() === '+' || peek() === '-') {
+                    const op = take(), right = term();
+                    value = op === '+' ? value + right : value - right;
+                }
+                return value;
+            }
+            const result = sum();
+            if (index !== tokens.length) throw new Error('算式格式不正確。');
+            if (!Number.isFinite(result)) throw new Error('計算結果超出可處理範圍。');
+            return Math.round((result + Number.EPSILON) * 100) / 100;
         }
 
         function checkCalcStatus() {
             const btnDone = $('kp-btn-done');
-            // 只要偵測到運算符號，就將按鈕切換成「=」
-            if (/[\+\-×÷]/.test(kpStr)) {
-                isCalculating = true;
-                btnDone.innerHTML = '=';
-                btnDone.classList.add('is-calc');
-            } else {
-                isCalculating = false;
-                btnDone.innerHTML = '完成';
-                btnDone.classList.remove('is-calc');
-            }
+            isCalculating = hasCalcBinaryOperator(kpStr) && !keypadEvaluated;
+            btnDone.innerHTML = isCalculating ? '＝' : '完成';
+            btnDone.classList.toggle('is-calc', isCalculating);
         }
 
         function updateAmtUI() {
-            let displayStr = formatCalcDisplay(kpStr);
-            if (!isCalculating && !kpStr.includes('.')) {
-                $('r-amt').innerText = Number(kpStr).toLocaleString();
+            const display = $('r-amt');
+            if (keypadSessionOpen) {
+                display.innerText = formatCalcDisplay(kpStr);
+            } else if (!isCalculating && !String(kpStr).includes('.')) {
+                const n = Number(kpStr);
+                display.innerText = kpStr === '' ? '0' : (Number.isFinite(n) ? n.toLocaleString() : String(kpStr));
             } else {
-                $('r-amt').innerText = displayStr;
+                display.innerText = formatCalcDisplay(kpStr);
             }
-            let amtBox = $('r-amt');
-            amtBox.scrollLeft = amtBox.scrollWidth; // 數字太長時自動滾動到最右邊
+            display.scrollLeft = display.scrollWidth;
         }
 
         function kp(v) {
-            // 1. 歸零鍵 (C)
-            if(v === 'clear') {
-                kpStr = '0';
-            } 
-            // 2. 倒退鍵 (⌫)
-            else if(v === 'del') {
-                if (kpStr.length > 1) {
-                    kpStr = kpStr.slice(0, -1);
-                } else {
-                    kpStr = '0';
-                }
+            if (!keypadSessionOpen) openKeypad();
+            const operators = ['+', '-', '×', '÷'];
+            if (v === 'clear') {
+                kpStr = '';
+                keypadEvaluated = false;
+            } else if (v === 'del') {
+                kpStr = kpStr.slice(0, -1);
+                keypadEvaluated = false;
+            } else if (operators.includes(v)) {
+                if (keypadEvaluated) keypadEvaluated = false;
+                const last = kpStr.slice(-1);
+                if (!kpStr && v === '-') kpStr = '-';
+                else if (operators.includes(last)) {
+                    if (v === '-' && ['+', '×', '÷'].includes(last)) kpStr += '-';
+                    else kpStr = kpStr.slice(0, -1) + v;
+                } else if (last === '.') kpStr += '0' + v;
+                else if (kpStr.length < 120) kpStr += v;
+            } else if (v === '.') {
+                if (keypadEvaluated) { kpStr = ''; keypadEvaluated = false; }
+                const current = kpStr.split(/[+\-×÷]/).pop() || '';
+                if (!current.includes('.')) kpStr += current === '' ? '0.' : '.';
+            } else {
+                if (keypadEvaluated) { kpStr = ''; keypadEvaluated = false; }
+                const current = kpStr.split(/[+\-×÷]/).pop() || '';
+                if (current === '0' && v !== '0' && v !== '00') kpStr = kpStr.slice(0, -1) + v;
+                else if (kpStr.length < 120) kpStr += v;
             }
-            // 3. 運算符號 (+, -, ×, ÷)
-            else if (['+', '-', '×', '÷'].includes(v)) {
-                const lastChar = kpStr.slice(-1);
-                if (['+', '-', '×', '÷'].includes(lastChar)) {
-                    // 如果最後已經是運算符，直接替換 (例如 5+ 變 5-)
-                    kpStr = kpStr.slice(0, -1) + v;
-                } else if (lastChar === '.') {
-                    // 如果最後是小數點，先補 0 再加運算符 (例如 5. 變 5.0+)
-                    kpStr += '0' + v;
-                } else {
-                    kpStr += v;
-                }
-            }
-            // 4. 小數點 (.) 防呆
-            else if (v === '.') {
-                const parts = kpStr.split(/[\+\-×÷]/);
-                const currentPart = parts[parts.length - 1];
-                if (!currentPart.includes('.')) {
-                    if (currentPart === '') {
-                        kpStr += '0.'; // 運算符號後直接按小數點，補 0
-                    } else {
-                        kpStr += '.';
-                    }
-                }
-            }
-            // 5. 數字鍵 (0-9, 00)
-            else {
-                const parts = kpStr.split(/[\+\-×÷]/);
-                const currentPart = parts[parts.length - 1];
-                
-                // 避免出現 "05" 這種無效數字開頭
-                if (currentPart === '0') {
-                    if (v !== '0' && v !== '00') {
-                        kpStr = kpStr.slice(0, -1) + v; // 用新數字替換 0
-                    }
-                } else {
-                    if(kpStr.length < 30) kpStr += v; 
-                }
-            }
-            
             checkCalcStatus();
             updateAmtUI();
         }
 
         function doCalculate() {
             try {
-                // 將顯示的符號轉成電腦可計算的符號
-                let evalStr = kpStr.replace(/×/g, '*').replace(/÷/g, '/');
-                
-                // 如果最後一個字元是運算符號，自動截掉 (例如 "50+" 會被當成 "50" 算)
-                if (/[\+\-\*\/]$/.test(evalStr)) {
-                    evalStr = evalStr.slice(0, -1);
-                }
-                
-                // 執行四則運算
-                let result = eval(evalStr);
-                
-                if (!isFinite(result) || isNaN(result)) {
-                    toast('無效算式');
-                    return false;
-                }
-                
-                // 完美解決 JS 常見的浮點數誤差 (例如 0.1 + 0.2 變成 0.30000000004)
-                result = Math.round(result * 100) / 100;
-                
-                // 防止算出負數金額
-                if (result < 0) result = 0;
-                
-                kpStr = result.toString();
+                const result = evaluatePersonalAmountExpression(kpStr);
+                if (result === null) throw new Error('請先輸入算式。');
+                kpStr = String(result);
+                keypadEvaluated = true;
                 checkCalcStatus();
                 updateAmtUI();
                 return true;
-            } catch (e) {
-                toast('算式格式錯誤');
+            } catch (error) {
+                toast(error.message || '算式格式錯誤');
                 return false;
             }
         }
 
         function handleKeypadDone() {
-            if (isCalculating) {
-                doCalculate(); // 算式狀態下，點擊只會計算出結果，不會關閉鍵盤
-            } else {
-                closeKeypad(); // 單純數字狀態下，點擊完成會關閉鍵盤
+            if (hasCalcBinaryOperator(kpStr) && !keypadEvaluated) {
+                doCalculate();
+                return;
+            }
+            try {
+                const value = kpStr.trim() === '' ? 0 : evaluatePersonalAmountExpression(kpStr);
+                if (value === null || !Number.isFinite(value) || value < 0) return toast('金額不可小於 0，請重新輸入。');
+                kpStr = String(value);
+                isCalculating = false;
+                keypadEvaluated = false;
+                updateAmtUI();
+                closeKeypad(true);
+            } catch (error) {
+                toast(error.message || '請輸入有效金額');
             }
         }
 
         async function saveRec() {
-            if (isCalculating) { if (!doCalculate()) return; }
+            if (keypadSessionOpen) return toast('請先按計算機的「完成」再儲存。');
+            if (isCalculating) return toast('請先完成金額算式。');
             let a = Number(kpStr);
             if (isNaN(a) || a < 0) return toast('請輸入有效金額');
             if (a === 0) return toast('金額不能為 0');
@@ -1873,7 +1899,7 @@
                 newlyCreatedRecord.transitPaymentStatus = 'pending-select';
             }
             if (!isTransfer) rememberLastCategory(rTyp, formMainCat, formSubCat);
-            saveDB(); closeKeypad(); closeModal(); renderHome();
+            saveDB(); closeKeypad(true, true); closeModal(); renderHome();
             if ($('m-list').style.display === 'block') renderListModal();
             syncToGAS(false);
 
