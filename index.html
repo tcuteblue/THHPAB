@@ -509,6 +509,11 @@
             </div>
             <input type="file" id="file-input" accept=".json" style="display:none;" onchange="impData(event)">
         </div>
+
+        <div style="margin:24px 20px 20px; padding-top:20px; border-top:2px dashed #DFE4EA;">
+            <button class="btn-big-action" type="button" style="background:#fff; color:var(--text-color); border:2px solid #DFE4EA;" onclick="openEmbeddedTicketHistoryFromSettings()">🧾 電子票證交接與同步明細</button>
+            <div style="font-size:13px; color:#7f8fa6; text-align:center; margin-top:6px; line-height:1.5;">可查詢待處理、已完成及已取消的交接紀錄；歷史紀錄不會持續顯示在右下角。</div>
+        </div>
     </div>
 
     <div id="m-cat-mgr" class="modal">
@@ -3277,8 +3282,12 @@ function embeddedTicketEnsureModal() {
   document.body.appendChild(root);
   const badge = document.createElement('button');
   badge.type = 'button'; badge.id = 'embedded-ticket-queue-badge';
+  badge.hidden = true;
+  badge.setAttribute('aria-hidden', 'true');
+  badge.style.setProperty('display', 'none', 'important');
   badge.addEventListener('click', embeddedTicketHandleQueueBadge);
   document.body.appendChild(badge);
+  embeddedTicketRenderQueueBadge();
   root.querySelector('#etp-date').addEventListener('change', event => {
     const selected = String(event.target.value || '');
     if (!embeddedTicketRequest || !embeddedTicketRequest.requestId) return;
@@ -3484,17 +3493,63 @@ function embeddedTicketRenderQueueDetails() {
 function embeddedTicketRenderQueueBadge() {
   const badge = document.getElementById('embedded-ticket-queue-badge');
   if (!badge) return;
+
+  // 僅以下狀態需要右下角提醒。cancelled、cloud-completed、synced、
+  // 以及其他非待處理狀態一律只留在歷史明細，不得算入提醒數量。
   const items = embeddedTicketReadQueue();
-  const needSelect = items.filter(x => x.status === 'pending-select').length;
-  const needSync = items.filter(x => ['local-commit-prepared', 'completed-local'].includes(String(x.status || ''))).length;
-  const needReview = items.filter(x => x.status === 'needs-review').length;
-  const cancelled = items.filter(x => x && x.status === 'cancelled').length;
-  const historyCount = embeddedTicketReadHistory().length;
-  const count = needSelect + needSync + needReview + cancelled;
-  badge.style.display = (count || historyCount) ? 'block' : 'none';
-  badge.textContent = needSelect ? `💳 待選卡扣款 ${needSelect} 筆` : needReview ? `⚠️ 電子票證需核對 ${needReview} 筆` : needSync ? `☁️ 電子票證待同步 ${needSync} 筆` : cancelled ? `已取消交接 ${cancelled} 筆｜查看明細` : `電子票證交接明細（${historyCount}）`;
+  let needSelect = 0;
+  let needSync = 0;
+  let needReview = 0;
+  items.forEach(item => {
+    if (!item) return;
+    const status = String(item.status || '').trim();
+    if (status === 'pending-select') needSelect++;
+    else if (status === 'local-commit-prepared' || status === 'completed-local') needSync++;
+    else if (status === 'needs-review') needReview++;
+  });
+
+  const activeCount = needSelect + needSync + needReview;
+  if (activeCount === 0) {
+    badge.hidden = true;
+    badge.setAttribute('aria-hidden', 'true');
+    badge.style.setProperty('display', 'none', 'important');
+    badge.style.pointerEvents = 'none';
+    badge.textContent = '';
+    badge.removeAttribute('aria-label');
+    return;
+  }
+
+  badge.hidden = false;
+  badge.setAttribute('aria-hidden', 'false');
+  badge.style.removeProperty('display');
+  badge.style.setProperty('display', 'block', 'important');
+  badge.style.pointerEvents = 'auto';
+  if (needSelect > 0) {
+    badge.textContent = `💳 待選卡扣款 ${needSelect} 筆`;
+    badge.setAttribute('aria-label', `待選卡扣款 ${needSelect} 筆，開啟電子票證交接明細`);
+  } else if (needReview > 0) {
+    badge.textContent = `⚠️ 電子票證需核對 ${needReview} 筆`;
+    badge.setAttribute('aria-label', `電子票證需核對 ${needReview} 筆，開啟電子票證交接明細`);
+  } else {
+    badge.textContent = `☁️ 電子票證待同步 ${needSync} 筆`;
+    badge.setAttribute('aria-label', `電子票證待同步 ${needSync} 筆，開啟電子票證交接明細`);
+  }
 }
 async function embeddedTicketHandleQueueBadge() { embeddedTicketRenderQueueDetails(); }
+
+// 右下角提醒隱藏後，仍可從「設定」進入交接歷史；開啟明細不會觸發扣款或同步。
+function openEmbeddedTicketHistoryFromSettings() {
+  try {
+    const settings = document.getElementById('m-set');
+    if (settings && getComputedStyle(settings).display !== 'none') {
+      if (typeof closeModal === 'function') closeModal();
+      else settings.style.display = 'none';
+    }
+    embeddedTicketRenderQueueDetails();
+  } catch (error) {
+    embeddedTicketShowNotice(error && error.message ? error.message : '無法開啟電子票證交接明細。');
+  }
+}
 
 function embeddedTicketShowNotice(message) {
   try {
@@ -3793,7 +3848,10 @@ async function warmEmbeddedTicketCache() {
   });
 }
 window.addEventListener('online', embeddedTicketRetryOnReturn);
-window.addEventListener('pageshow', () => { if (navigator.onLine) embeddedTicketRetryOnReturn(); });
+window.addEventListener('storage', event => {
+  if (!event || !event.key || event.key === embeddedTicketQueueKey()) embeddedTicketRenderQueueBadge();
+});
+window.addEventListener('pageshow', () => { embeddedTicketRenderQueueBadge(); if (navigator.onLine) embeddedTicketRetryOnReturn(); });
 window.addEventListener('focus', () => { if (navigator.onLine) embeddedTicketRetryOnReturn(); });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && navigator.onLine) embeddedTicketRetryOnReturn();
