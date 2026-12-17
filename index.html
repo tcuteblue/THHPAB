@@ -544,10 +544,10 @@
         <div class="personal-calc-leave-card" role="dialog" aria-modal="true" aria-labelledby="personalCalcLeaveTitle" aria-describedby="personalCalcLeaveMessage">
             <div class="personal-calc-leave-icon" aria-hidden="true">⚠️</div>
             <div id="personalCalcLeaveTitle" class="personal-calc-leave-title">計算機尚未完成</div>
-            <p id="personalCalcLeaveMessage" class="personal-calc-leave-message">計算機尚未按下「完成」。繼續操作會讓目前的算式及計算結果消失，確定要繼續嗎？</p>
+            <p id="personalCalcLeaveMessage" class="personal-calc-leave-message">計算機尚未按下「完成」。要先完成目前金額，再繼續剛才選擇的操作嗎？</p>
             <div class="personal-calc-leave-actions">
                 <button type="button" class="personal-calc-leave-return" id="personalCalcLeaveReturnBtn" onclick="returnToPersonalCalculator()">返回計算機</button>
-                <button type="button" class="personal-calc-leave-abandon" onclick="abandonPersonalCalculatorAndContinue()">放棄並繼續</button>
+                <button type="button" class="personal-calc-leave-abandon" id="personalCalcLeaveContinueBtn" onclick="completePersonalCalculatorAndContinue()">完成並繼續</button>
             </div>
         </div>
     </div>
@@ -827,6 +827,7 @@
         let isCalculating = false;
         let keypadSessionOpen = false, keypadOriginalValue = '0', keypadEvaluated = false;
         let keypadHasPendingWork = false, keypadLeaveContinuation = null, keypadLeaveFocusTarget = null, keypadReplayClick = false;
+        let keypadLeaveCompleting = false;
 
         let curS = 1;
         try { history.replaceState({ s: 1, t: 'main' }, ''); } catch(e) {}
@@ -835,7 +836,7 @@
             // 計算機尚有未完成輸入時，硬體返回鍵也必須先確認。
             if (keypadSessionOpen && keypadHasPendingWork && !personalCalculatorLeavePromptIsOpen()) {
                 pushK();
-                requestPersonalCalculatorLeave(() => { closeKeypad(false, true); try { history.back(); } catch(err) {} });
+                // 硬體返回鍵的原始返回已被攔下；完成金額後由 closeKeypad(true) 只返回一層。
                 return;
             }
             // 硬體返回鍵也能先關閉操作選單；選擇操作時則會在返回到背景畫面後執行動作。
@@ -895,13 +896,6 @@
         window.addEventListener('keydown', e => {
             if (e.key === 'Escape' && $('m-record-actions') && $('m-record-actions').style.display !== 'none') selectRecordAction('cancel');
         });
-        // 切換到備註、日期、帳戶或其他表單欄位時，取消未完成算式並還原原金額。
-        document.addEventListener('focusin', event => {
-            if (!keypadSessionOpen) return;
-            const target = event.target;
-            if (target && target.matches && target.matches('input,select,textarea')) closeKeypad(false);
-        });
-
         const toast = m => { const t=$('toast'); t.innerText=m; t.style.opacity=1; setTimeout(()=>t.style.opacity=0,3000); };
         const dStr = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 
@@ -1885,77 +1879,222 @@
             const dialog = $('personalCalculatorLeaveConfirm');
             return !!(dialog && dialog.style.display === 'flex');
         }
+
+        function hidePersonalCalculatorLeavePrompt() {
+            const dialog = $('personalCalculatorLeaveConfirm');
+            if (dialog) { dialog.style.display = 'none'; dialog.setAttribute('aria-hidden', 'true'); }
+        }
+
+        function getPersonalCalculatorActionable(target) {
+            if (!(target instanceof Element)) return null;
+            return target.closest('button, a, input, select, textarea, label, [onclick], [role="button"], .tab, [contenteditable="true"]');
+        }
+
+        function isPersonalCalculatorTextEntry(target) {
+            if (!target || !target.matches) return false;
+            if (target.matches('textarea, [contenteditable="true"]')) return true;
+            if (!target.matches('input')) return false;
+            return !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'hidden', 'image'].includes(String(target.type || 'text').toLowerCase());
+        }
+
         function requestPersonalCalculatorLeave(continuation = null, focusTarget = null) {
             if (!keypadSessionOpen) {
                 if (typeof continuation === 'function') continuation();
-                else if (focusTarget && focusTarget.isConnected) focusTarget.focus();
+                else if (focusTarget && focusTarget.isConnected) focusTarget.focus({ preventScroll: true });
                 return true;
             }
             if (!keypadHasPendingWork) {
                 closeKeypad(false);
                 if (typeof continuation === 'function') continuation();
-                else if (focusTarget && focusTarget.isConnected) focusTarget.focus();
+                else if (focusTarget && focusTarget.isConnected) focusTarget.focus({ preventScroll: true });
                 return true;
             }
             keypadLeaveContinuation = typeof continuation === 'function' ? continuation : null;
             keypadLeaveFocusTarget = focusTarget || null;
             const dialog = $('personalCalculatorLeaveConfirm');
+            const continueButton = $('personalCalcLeaveContinueBtn');
             if (dialog) {
                 dialog.style.display = 'flex';
                 dialog.setAttribute('aria-hidden', 'false');
+                if (continueButton) continueButton.disabled = false;
                 const returnButton = $('personalCalcLeaveReturnBtn');
-                if (returnButton) returnButton.focus();
+                if (returnButton) returnButton.focus({ preventScroll: true });
             }
             return false;
         }
+
         function returnToPersonalCalculator() {
-            const dialog = $('personalCalculatorLeaveConfirm');
-            if (dialog) { dialog.style.display = 'none'; dialog.setAttribute('aria-hidden', 'true'); }
+            hidePersonalCalculatorLeavePrompt();
             keypadLeaveContinuation = null;
             keypadLeaveFocusTarget = null;
+            keypadLeaveCompleting = false;
+            const continueButton = $('personalCalcLeaveContinueBtn');
+            if (continueButton) continueButton.disabled = false;
             if (keypadSessionOpen) $('kp-btn-done').focus({ preventScroll: true });
         }
-        function abandonPersonalCalculatorAndContinue() {
-            const continuation = keypadLeaveContinuation;
-            const focusTarget = keypadLeaveFocusTarget;
-            const dialog = $('personalCalculatorLeaveConfirm');
-            if (dialog) { dialog.style.display = 'none'; dialog.setAttribute('aria-hidden', 'true'); }
-            keypadLeaveContinuation = null;
-            keypadLeaveFocusTarget = null;
-            closeKeypad(false);
-            if (typeof continuation === 'function') continuation();
-            else if (focusTarget && focusTarget.isConnected && !focusTarget.disabled) focusTarget.focus({ preventScroll: true });
+
+        function focusPersonalCalculatorLeaveTarget(target) {
+            if (!target || !target.isConnected || target.disabled) return;
+            if (target.matches && target.matches('select, input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"], input[type="week"]')) {
+                target.focus({ preventScroll: true });
+                try {
+                    if (typeof target.showPicker === 'function') target.showPicker();
+                    else target.click();
+                } catch (error) {
+                    try { target.click(); } catch (ignored) {}
+                }
+                return;
+            }
+            target.focus({ preventScroll: true });
         }
 
-        // 在其他按鈕、分頁或表單欄位執行前攔截，避免未完成算式直接消失。
-        document.addEventListener('click', event => {
-            if (!keypadSessionOpen || keypadReplayClick || personalCalculatorLeavePromptIsOpen()) return;
+        function completePersonalCalculatorAndContinue() {
+            if (keypadLeaveCompleting || !keypadSessionOpen || !keypadHasPendingWork) return;
+            keypadLeaveCompleting = true;
+            const continueButton = $('personalCalcLeaveContinueBtn');
+            if (continueButton) continueButton.disabled = true;
+
+            let value;
+            try {
+                const expression = String(kpStr == null ? '' : kpStr).trim();
+                value = expression === '' ? 0 : evaluatePersonalAmountExpression(expression);
+                if (value === null || !Number.isFinite(value)) throw new Error('請輸入有效金額。');
+                if (value < 0) throw new Error('金額不可小於 0，請重新輸入。');
+            } catch (error) {
+                // 算式錯誤時關閉詢問視窗並留在計算機；不清除、不改寫原算式。
+                hidePersonalCalculatorLeavePrompt();
+                keypadLeaveContinuation = null;
+                keypadLeaveFocusTarget = null;
+                keypadLeaveCompleting = false;
+                if (continueButton) continueButton.disabled = false;
+                toast(error.message || '算式無法計算，請檢查後再試。');
+                if (keypadSessionOpen) $('kp-btn-done').focus({ preventScroll: true });
+                return;
+            }
+
+            const continuation = keypadLeaveContinuation;
+            const focusTarget = keypadLeaveFocusTarget;
+            hidePersonalCalculatorLeavePrompt();
+            keypadLeaveContinuation = null;
+            keypadLeaveFocusTarget = null;
+
+            // 將已計算金額寫回計算機目前值及原金額顯示欄，再正常關閉計算機。
+            kpStr = String(value);
+            isCalculating = false;
+            keypadEvaluated = false;
+            updateAmtUI();
+
+            const runContinuation = () => {
+                try {
+                    if (typeof continuation === 'function') {
+                        continuation();
+                    } else if (focusTarget && focusTarget.isConnected && !focusTarget.disabled) {
+                        focusPersonalCalculatorLeaveTarget(focusTarget);
+                    }
+                } finally {
+                    keypadLeaveCompleting = false;
+                    if (continueButton) continueButton.disabled = false;
+                }
+            };
+
+            // 先等計算機的 History 狀態退回原表單，再重播原操作，避免分類面板被返回事件蓋掉。
+            const shouldWaitForKeypadHistory = !!(
+                (continuation || focusTarget) && window.history && window.history.state && window.history.state.t === 'keypad'
+            );
+            if (shouldWaitForKeypadHistory) {
+                let finished = false;
+                let fallbackTimer = null;
+                const finishAfterHistory = () => {
+                    if (finished) return;
+                    finished = true;
+                    if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+                    window.removeEventListener('popstate', finishAfterHistory);
+                    runContinuation();
+                };
+                window.addEventListener('popstate', finishAfterHistory, { once: true });
+                fallbackTimer = setTimeout(finishAfterHistory, 350);
+                closeKeypad(true);
+            } else {
+                closeKeypad(true);
+                runContinuation();
+            }
+        }
+
+        function interceptPersonalCalculatorLeave(event, phase) {
+            if (!keypadSessionOpen || keypadReplayClick) return;
             const targetElement = event.target instanceof Element ? event.target : null;
-            if (!targetElement || targetElement.closest('#v-keypad, #personalCalculatorLeaveConfirm')) return;
-            if (targetElement.closest('#r-amt-box')) return;
-            const actionable = targetElement.closest('button, a, input, select, textarea, label, [onclick], [role="button"], .tab');
+            if (!targetElement) return;
+
+            if (personalCalculatorLeavePromptIsOpen()) {
+                // 阻止在詢問視窗顯示後，原本那次觸控仍產生的延遲 click。
+                if (!targetElement.closest('#personalCalculatorLeaveConfirm')) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+                }
+                return;
+            }
+            if (targetElement.closest('#v-keypad, #personalCalculatorLeaveConfirm, #r-amt-box')) return;
+
+            const actionable = getPersonalCalculatorActionable(targetElement);
             if (!actionable) return;
-            if (!keypadHasPendingWork) { closeKeypad(false); return; }
-            event.preventDefault();
+
+            if (!keypadHasPendingWork) {
+                closeKeypad(false);
+                return;
+            }
+
+            // 在 pointerdown 階段攔截，讓輸入框不會先取得焦點，也不會先叫出手機鍵盤。
+            if (event.cancelable) event.preventDefault();
             event.stopPropagation();
             if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
-            requestPersonalCalculatorLeave(() => {
-                if (!actionable.isConnected || actionable.disabled) return;
-                keypadReplayClick = true;
-                try { actionable.click(); } finally { keypadReplayClick = false; }
-            });
-        }, true);
 
+            if (phase === 'pointerdown' && (isPersonalCalculatorTextEntry(actionable) || actionable.matches('select'))) {
+                requestPersonalCalculatorLeave(null, actionable);
+                return;
+            }
+
+            if (phase === 'click') {
+                const isFocusAction = isPersonalCalculatorTextEntry(actionable) || actionable.matches('select');
+                if (isFocusAction) requestPersonalCalculatorLeave(null, actionable);
+                else requestPersonalCalculatorLeave(() => {
+                    if (!actionable.isConnected || actionable.disabled) return;
+                    keypadReplayClick = true;
+                    try { actionable.click(); } finally { keypadReplayClick = false; }
+                });
+            } else {
+                requestPersonalCalculatorLeave(() => {
+                    if (!actionable.isConnected || actionable.disabled) return;
+                    keypadReplayClick = true;
+                    try { actionable.click(); } finally { keypadReplayClick = false; }
+                });
+            }
+        }
+
+        // pointerdown 在原生控制項取得焦點／開啟選單前攔截；click 作為鍵盤及程式觸發的備援。
+        document.addEventListener('pointerdown', event => interceptPersonalCalculatorLeave(event, 'pointerdown'), true);
+        document.addEventListener('click', event => interceptPersonalCalculatorLeave(event, 'click'), true);
+
+        // 鍵盤 Tab 等非指標方式切換焦點時，也必須攔截；若已先取得焦點，立即 blur 並要求確認。
         document.addEventListener('focusin', event => {
             if (!keypadSessionOpen) return;
             if (personalCalculatorLeavePromptIsOpen()) {
-                if (!(event.target.closest && event.target.closest('#personalCalculatorLeaveConfirm'))) $('personalCalcLeaveReturnBtn').focus();
+                if (!(event.target.closest && event.target.closest('#personalCalculatorLeaveConfirm'))) $('personalCalcLeaveReturnBtn').focus({ preventScroll: true });
                 return;
             }
-            if (event.target.closest && event.target.closest('#v-keypad, #personalCalculatorLeaveConfirm')) return;
-            if (event.target.matches && event.target.matches('input,select,textarea,button,[tabindex]')) {
-                if (keypadHasPendingWork) requestPersonalCalculatorLeave(null, event.target);
-                else closeKeypad(false);
+            if (event.target.closest && event.target.closest('#v-keypad, #personalCalculatorLeaveConfirm, #r-amt-box')) return;
+            const actionable = getPersonalCalculatorActionable(event.target);
+            if (!actionable) return;
+            if (!keypadHasPendingWork) { closeKeypad(false); return; }
+            if (isPersonalCalculatorTextEntry(actionable) || actionable.matches('select')) {
+                try { actionable.blur(); } catch (error) {}
+                requestPersonalCalculatorLeave(null, actionable);
+            } else {
+                requestPersonalCalculatorLeave(() => {
+                    if (!actionable.isConnected || actionable.disabled) return;
+                    keypadReplayClick = true;
+                    try { actionable.click(); } finally { keypadReplayClick = false; }
+                });
             }
         });
 
