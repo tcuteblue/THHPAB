@@ -2044,7 +2044,14 @@
                 return;
             }
 
-            // 在 pointerdown 階段攔截，讓輸入框不會先取得焦點，也不會先叫出手機鍵盤。
+            // 分類按鈕是非原生、非聚焦的 div。Android 觸控環境中若在
+            // pointerdown 就開啟確認視窗，後續合成 click 可能被視為同一輪
+            // 觸控的延遲事件，造成視窗閃現或觸控必須長按。分類改由 click
+            // capture 階段攔截：此時仍早於 onclick=openCatPicker()，可阻止
+            // 分類面板展開，同時避免 pointerdown 與 click 重複處理。
+            if (phase === 'pointerdown' && actionable.matches('#r-cat-selector')) return;
+
+            // 在 pointerdown 階段攔截輸入框，避免先取得焦點或叫出手機鍵盤。
             if (event.cancelable) event.preventDefault();
             event.stopPropagation();
             if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
