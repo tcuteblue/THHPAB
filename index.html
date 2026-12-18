@@ -400,7 +400,7 @@
         </div>
 
         <div class="form-group">
-            <label>項目說明</label>
+            <label for="r-note">項目說明</label>
             <input type="text" id="r-note" list="r-note-history" placeholder="輸入項目說明...">
             <datalist id="r-note-history"></datalist>
         </div>
@@ -1887,6 +1887,10 @@
 
         function getPersonalCalculatorActionable(target) {
             if (!(target instanceof Element)) return null;
+            // 點擊 label 時，攔截真正對應的輸入欄位，而不是事後重播 label.click()。
+            // 這可避免項目說明欄位因標籤點擊而漏掉焦點攔截或重複觸發確認。
+            const label = target.closest('label');
+            if (label && label.control) return label.control;
             return target.closest('button, a, input, select, textarea, label, [onclick], [role="button"], .tab, [contenteditable="true"]');
         }
 
@@ -2084,7 +2088,8 @@
 
         // 鍵盤 Tab 等非指標方式切換焦點時，也必須攔截；若已先取得焦點，立即 blur 並要求確認。
         document.addEventListener('focusin', event => {
-            if (!keypadSessionOpen) return;
+            // 重播原操作時產生的焦點事件由該次操作自行處理，避免再次攔截。
+            if (!keypadSessionOpen || keypadReplayClick) return;
             if (personalCalculatorLeavePromptIsOpen()) {
                 if (!(event.target.closest && event.target.closest('#personalCalculatorLeaveConfirm'))) $('personalCalcLeaveReturnBtn').focus({ preventScroll: true });
                 return;
