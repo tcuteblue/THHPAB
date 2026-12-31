@@ -1583,15 +1583,16 @@
 
         function handleLedgerPaymentChoiceChange(event) {
             const transit = $('r-send-to-transit'), linepay = $('r-open-linepay');
+            if (rTyp !== 'expense' && event && event.target === linepay) linepay.checked = false;
             if (event && event.target === transit && transit.checked) linepay.checked = false;
             if (event && event.target === linepay && linepay.checked) transit.checked = false;
-            if (editingRecordId && ['processing','unknown','needs_review','duplicate_conflict','completed'].includes(editingTransitState.outcome)) {
+            if (editingRecordId && ['processing','unknown','needs_review','duplicate_conflict','completed','lookup_error','lookup_unavailable'].includes(editingTransitState.outcome)) {
                 transit.checked = editingTransitState.outcome === 'completed';
                 linepay.checked = false;
                 applyEditingTransitControls();
                 toast(editingTransitState.outcome === 'completed'
                     ? '此筆明細已有完成的電子票證扣款，不能直接更換付款方式。'
-                    : '原電子票證交易狀態尚未確認，付款方式暫時鎖定。');
+                    : '原電子票證交易狀態尚未確認，付款方式暫時鎖定；可先重新查詢。');
                 return;
             }
             applyEditingTransitControls();
@@ -1600,10 +1601,11 @@
         function applyEditingTransitControls() {
             const transit = $('r-send-to-transit'), linepay = $('r-open-linepay');
             if (!transit || !linepay) return;
-            const locked = !!editingRecordId && ['processing','unknown','needs_review','duplicate_conflict','completed'].includes(editingTransitState.outcome);
+            const lockedStates = ['processing','unknown','needs_review','duplicate_conflict','completed','lookup_error','lookup_unavailable'];
+            const locked = !!editingRecordId && lockedStates.includes(editingTransitState.outcome);
             const loading = !!editingRecordId && editingTransitState.loading;
             transit.disabled = loading || locked || rTyp !== 'expense';
-            linepay.disabled = loading || locked;
+            linepay.disabled = loading || locked || rTyp !== 'expense';
             if (locked) {
                 transit.checked = editingTransitState.outcome === 'completed';
                 linepay.checked = false;
@@ -1618,89 +1620,214 @@
                 }
                 note.textContent = editingTransitState.message || '';
                 note.style.display = note.textContent ? 'block' : 'none';
-            } else if (note) note.style.display = 'none';
+                let retry = document.getElementById('ledger-edit-payment-retry');
+                if (['lookup_error','lookup_unavailable'].includes(editingTransitState.outcome)) {
+                    if (!retry) {
+                        retry = document.createElement('button');
+                        retry.type = 'button'; retry.id = 'ledger-edit-payment-retry'; retry.textContent = '重新查詢原付款狀態';
+                        retry.style.cssText = 'display:block;margin-top:6px;border:1px solid #cbd5e1;border-radius:8px;padding:7px 10px;background:#f8fafc;color:#334155;font-weight:700;';
+                        retry.addEventListener('click', () => {
+                            if (!editingRecordId) return;
+                            editingTransitState = { ...editingTransitState, loading: true, message: '正在確認原付款狀態，最多等待 30 秒……' };
+                            applyEditingTransitControls();
+                            loadEditingTransitState(String(editingRecordId));
+                        });
+                        note.insertAdjacentElement('afterend', retry);
+                    }
+                    retry.style.display = 'block';
+                } else if (retry) retry.style.display = 'none';
+            } else {
+                if (note) note.style.display = 'none';
+                const retry = document.getElementById('ledger-edit-payment-retry');
+                if (retry) retry.style.display = 'none';
+            }
+        }
+
+        function ledgerRecordExpectedTransitRequest(sourceRecordId) {
+            const record = Array.isArray(db) ? db.find(row => String(row.id) === String(sourceRecordId)) : null;
+            if (!record) throw new Error('找不到原始支出資料，無法核對電子票證交接。');
+            if (String(record.type || '') !== 'expense') throw new Error('原始帳目不是支出，不能沿用電子票證扣款交接。');
+            return {
+                requestId: String(record.transitRequestId || ''), source: 'personal-cloud-ledger',
+                sourceRecordId: String(record.id), amount: Number(record.amount),
+                memo: String(record.note || ''), date: String(record.date || ''),
+                timeZone: 'tw', sourceApp: '個人雲帳本'
+            };
         }
 
         async function loadEditingTransitState(sourceRecordId) {
             const token = ++editingTransitLookupToken;
+            let expected = null;
+            editingTransitState = { loading: true, outcome: 'loading', request: null, receipt: null, message: '正在確認原付款狀態（最多等待 30 秒）……' };
+            applyEditingTransitControls();
             try {
-                if (!navigator.onLine) throw new Error('目前離線，無法查詢原支出的電子票證狀態；付款方式暫時鎖定。');
-                const result = await embeddedTicketPostGas({
-                    action: 'find_transit_handoff_by_source_record',
-                    source: 'personal-cloud-ledger',
-                    sourceRecordId: String(sourceRecordId)
-                }, 12000);
+                expected = ledgerRecordExpectedTransitRequest(sourceRecordId);
+                const result = await embeddedTicketFindSourceRecord(String(sourceRecordId), 30000);
                 if (token !== editingTransitLookupToken || String(editingRecordId) !== String(sourceRecordId)) return;
-                const outcome = String(result.outcome || result.data?.outcome || 'needs_review').toLowerCase();
-                const req = result.request || result.handoff || result.data?.request || result.data?.handoff || result.data || null;
-                const receipt = result.receipt || result.data?.receipt || null;
-                editingTransitState = {
-                    loading: false,
-                    outcome: ['not_found','pending','processing','completed','needs_review','cancelled','duplicate_conflict'].includes(outcome) ? outcome : 'needs_review',
-                    request: req, receipt,
-                    message: outcome === 'completed'
-                        ? '此筆明細已有完成的電子票證扣款紀錄；付款方式不可更換，原始 receipt 將保留。'
-                        : outcome === 'pending'
-                            ? '找到尚未執行的電子票證交接；可沿用原 requestId，或先安全取消後再切換付款方式。'
-                            : ['processing','unknown','needs_review','duplicate_conflict'].includes(outcome)
-                                ? '原電子票證交易狀態尚未確認或有衝突；付款方式暫時鎖定，請先核對原 requestId。'
-                                : outcome === 'cancelled'
-                                    ? '原交接已取消；確認沒有正式交易後，可重新選擇付款方式。'
-                                    : outcome === 'not_found' ? '查無原支出的電子票證交接或正式扣款紀錄。'
-                                    : '電子票證狀態無法辨識；付款方式暫時鎖定。'
-                };
-                if (outcome === 'pending') {
-                    $('r-send-to-transit').checked = true;
-                    $('r-open-linepay').checked = false;
-                    const reqId = String(req?.requestId || result.requestId || '');
-                    if (reqId && !embeddedTicketReadQueue().some(x => String(x.requestId) === reqId)) {
-                        const item = {
-                            requestId: reqId, source: 'personal-cloud-ledger', sourceApp: '個人雲帳本',
-                            sourceRecordId: String(sourceRecordId),
-                            amount: Number(req?.amount || result.amount || (db.find(row => String(row.id) === String(sourceRecordId)) || {}).amount || 0),
-                            memo: String(req?.memo || (db.find(row => String(row.id) === String(sourceRecordId)) || {}).note || ''),
-                            date: String(req?.date || (db.find(row => String(row.id) === String(sourceRecordId)) || {}).date || ''),
-                            timeZone: req?.timeZone || 'tw', createdAt: req?.createdAt || new Date().toISOString(),
-                            status: 'pending-select'
-                        };
-                        if (item.amount > 0 && /^\d{4}-\d{2}-\d{2}$/.test(item.date)) enqueueEmbeddedTicketRequest(item);
+                let outcome = String(result.outcome || '').toLowerCase();
+                const receipt = result.receipt || result.data && result.data.receipt || null;
+                const transactions = Array.isArray(result.transactions) ? result.transactions : [];
+                const remoteRequestId = embeddedTicketRequestIdOf(result);
+                const remoteData = result.data || result.request || result.handoff || null;
+
+                if (outcome === 'not_found') {
+                    if (!embeddedTicketSourceLookupIsClear(result)) {
+                        throw Object.assign(new Error('API 回報 not_found，但同一 sourceRecordId 仍含 requestIds、交易或 receipt；不能開放新付款方式。'), { code: 'INVALID_RESPONSE' });
                     }
-                } else if (outcome === 'completed') {
+                    const localItems = embeddedTicketQueueForSourceRecord(sourceRecordId);
+                    const extraIds = [expected.requestId, ...localItems.map(x => x.requestId)].filter(Boolean);
+                    if (extraIds.length) await embeddedTicketCleanupLocalSourceQueue(sourceRecordId, extraIds, expected);
+                    editingTransitState = { loading: false, outcome: 'not_found', request: null, receipt: null, message: '已向電子票證管家確認：此原始支出沒有交接、正式交易或收據；可選擇選卡扣款或 Line Pay。' };
+                    $('r-send-to-transit').checked = false;
+                    $('r-open-linepay').checked = false;
+                    applyEditingTransitControls();
+                    return;
+                }
+
+                if (outcome === 'cancelled') {
+                    if (!remoteRequestId || !remoteData) throw Object.assign(new Error('cancelled 回應缺少原交接 requestId 或 data；不能呼叫結果查詢或開放付款。'), { code: 'INVALID_RESPONSE' });
+                    embeddedTicketAssertHandoffEcho(remoteData, expected, remoteRequestId, '原 cancelled 交接');
+                    const deletion = await embeddedTicketPostGas({
+                        action: 'delete_transit_handoff', source: 'personal-cloud-ledger',
+                        requestId: remoteRequestId, sourceRecordId: String(sourceRecordId)
+                    }, 30000);
+                    if (deletion.deleted !== true && deletion.alreadyMissing !== true) throw new Error(deletion.message || '原 cancelled 交接未能安全刪除。');
+                    const verified = await embeddedTicketFindSourceRecord(String(sourceRecordId), 30000);
+                    if (!embeddedTicketSourceLookupIsClear(verified)) throw new Error('刪除 cancelled 交接後，sourceRecordId 查詢未確認 not_found 且無交易／收據；付款選項繼續鎖定。');
+                    const localItems = embeddedTicketQueueForSourceRecord(sourceRecordId);
+                    const ids = [remoteRequestId, expected.requestId, ...localItems.map(x => x.requestId)].filter(Boolean);
+                    await embeddedTicketCleanupLocalSourceQueue(sourceRecordId, ids, expected);
+                    editingTransitState = { loading: false, outcome: 'not_found', request: null, receipt: null, message: '已安全刪除舊 cancelled 交接，並確認同一 sourceRecordId 沒有交接、交易或收據；可重新選擇付款方式。' };
+                    $('r-send-to-transit').checked = false;
+                    $('r-open-linepay').checked = false;
+                    applyEditingTransitControls();
+                    return;
+                }
+
+                if (outcome === 'pending') {
+                    if (!remoteRequestId || !remoteData) throw Object.assign(new Error('pending 回應缺少 canonical requestId 或完整 data；不能沿用本機 provisional ID。'), { code: 'INVALID_RESPONSE' });
+                    embeddedTicketAssertHandoffEcho(remoteData, expected, remoteRequestId, '原 pending 交接');
+                    const request = {
+                        ...remoteData, requestId: remoteRequestId, source: 'personal-cloud-ledger', sourceApp: '個人雲帳本',
+                        sourceRecordId: String(sourceRecordId), amount: Number(expected.amount), memo: expected.memo,
+                        date: expected.date, timeZone: remoteData.timeZone || 'tw', status: 'pending-select',
+                        provisionalRequestIds: expected.requestId && expected.requestId !== remoteRequestId ? [expected.requestId] : []
+                    };
+                    const provisionalIds = embeddedTicketAdoptCanonicalRequest(request, remoteRequestId, 'pending');
+                    request.provisionalRequestIds = Array.from(new Set([...(request.provisionalRequestIds || []), ...provisionalIds]));
+                    embeddedTicketUpdateQueueRequest(remoteRequestId, { provisionalRequestIds: request.provisionalRequestIds });
+                    await embeddedTicketEnsureCanonicalPersonalMirror(request, request.provisionalRequestIds, 'pending');
+                    editingTransitState = { loading: false, outcome: 'pending', request, receipt: null, message: '找到尚未執行的 canonical pending 交接；已同步本機佇列與個人 GAS 鏡像，可沿用原 requestId。切換付款方式或變更金額／日期前，系統會先安全刪除並二次查詢。' };
                     $('r-send-to-transit').checked = true;
                     $('r-open-linepay').checked = false;
+                    applyEditingTransitControls();
+                    return;
                 }
-                applyEditingTransitControls();
+
+                if (outcome === 'completed') {
+                    if (!remoteRequestId || !receipt) throw Object.assign(new Error('completed 回應缺少 canonical requestId 或正式 receipt；必須人工核對。'), { code: 'INVALID_RESPONSE' });
+                    embeddedTicketValidateFormalReceipt(receipt, expected, remoteRequestId);
+                    const request = {
+                        requestId: remoteRequestId, source: 'personal-cloud-ledger', sourceApp: '個人雲帳本',
+                        sourceRecordId: String(sourceRecordId), amount: Number(expected.amount), memo: expected.memo,
+                        date: expected.date, timeZone: 'tw', createdAt: receipt.executedAt || new Date().toISOString(),
+                        provisionalRequestIds: expected.requestId && expected.requestId !== remoteRequestId ? [expected.requestId] : []
+                    };
+                    const provisionalIds = embeddedTicketAdoptCanonicalRequest(request, remoteRequestId, 'completed');
+                    request.provisionalRequestIds = Array.from(new Set([...(request.provisionalRequestIds || []), ...provisionalIds]));
+                    try {
+                        await embeddedTicketSaveFormalReceipt(request, receipt, null);
+                    } catch (saveError) {
+                        // 正式 receipt 已驗證；即使本機儲存機制出現錯誤，也盡力先保留原帳目 completed，絕不可重新開放付款。
+                        const record = db.find(row => String(row.id) === String(sourceRecordId));
+                        if (record) {
+                            record.transitRequestId = remoteRequestId; record.transitPaymentStatus = 'completed';
+                            record.transitTransactionId = String(receipt.transactionId || '');
+                            record.transitDeductionReceipt = JSON.parse(JSON.stringify(receipt)); saveDB();
+                        }
+                        console.warn('completed receipt 已驗證；本機 receipt outbox／鏡像同步需人工檢查：', saveError);
+                    }
+                    editingTransitState = { loading: false, outcome: 'completed', request, receipt, message: '此筆明細已有完整正式扣款收據；已保留原扣款卡、交易及實扣金額，禁止切換付款方式、修改金額／日期或再次扣款。' + (embeddedTicketLastReceiptMirrorSyncError ? '個人 GAS 鏡像同步待補，系統會背景重試。' : '') };
+                    $('r-send-to-transit').checked = true;
+                    $('r-open-linepay').checked = false;
+                    applyEditingTransitControls();
+                    return;
+                }
+
+                if (['processing','unknown','needs_review','duplicate_conflict'].includes(outcome)) {
+                    let request = remoteData && remoteRequestId ? { ...remoteData, requestId: remoteRequestId, source: 'personal-cloud-ledger', sourceRecordId: String(sourceRecordId),
+                        provisionalRequestIds: expected.requestId && expected.requestId !== remoteRequestId ? [expected.requestId] : [] } : null;
+                    let message = String(result.message || '電子票證交接狀態尚未確認；付款方式鎖定。');
+                    if (request) {
+                        try {
+                            embeddedTicketAssertHandoffEcho(request, expected, remoteRequestId, '原 ' + outcome + ' 交接');
+                            request.sourceApp = '個人雲帳本';
+                            const provisionalIds = embeddedTicketAdoptCanonicalRequest(request, remoteRequestId, outcome === 'processing' ? 'processing' : 'needs_review');
+                            request.provisionalRequestIds = Array.from(new Set([...(request.provisionalRequestIds || []), ...provisionalIds]));
+                            embeddedTicketUpdateQueueRequest(remoteRequestId, { provisionalRequestIds: request.provisionalRequestIds });
+                            await embeddedTicketEnsureCanonicalPersonalMirror(request, request.provisionalRequestIds, outcome === 'processing' ? 'processing' : 'needs_review');
+                        } catch (syncError) { message += '；本機／鏡像同步未完成：' + (syncError.message || syncError); }
+                    } else {
+                        const localItems = embeddedTicketQueueForSourceRecord(sourceRecordId);
+                        localItems.forEach(item => embeddedTicketUpdateQueueRequest(item.requestId, { status: 'needs-review', outcome, needsReviewReason: message }));
+                        embeddedTicketMarkSourceRecordStatus(expected, 'needs-review', '');
+                    }
+                    editingTransitState = { loading: false, outcome, request, receipt, message: message + (remoteRequestId ? '（requestId：' + remoteRequestId + '）' : '') };
+                    $('r-send-to-transit').checked = false;
+                    $('r-open-linepay').checked = false;
+                    applyEditingTransitControls();
+                    return;
+                }
+                throw Object.assign(new Error('電子票證 API 回傳不支援或未知狀態：' + String(outcome || 'unknown') + '。' + String(result.message || '')), { code: 'INVALID_RESPONSE' });
             } catch (error) {
                 if (token !== editingTransitLookupToken || String(editingRecordId) !== String(sourceRecordId)) return;
-                editingTransitState = { loading: false, outcome: 'needs_review', request: null, receipt: null,
-                    message: '無法確認原電子票證交接狀態：' + (error.message || error) + '。為避免重複扣款，付款方式暫時鎖定。' };
+                const code = String(error && error.code || '');
+                const messageText = String(error && error.message || error || '');
+                const lookupUnavailable = code === 'NETWORK' || !navigator.onLine;
+                const temporaryApiMessage = /script.?lock|lock.*(timeout|逾時|忙碌)|try again|temporar|暫時|稍後再試|服務忙碌/i.test(messageText);
+                const transient = ['ETIMEDOUT','NETWORK','HTTP_5XX','HTTP_408','HTTP_429'].includes(code) || (code === 'API_ERROR' && temporaryApiMessage);
+                const state = lookupUnavailable ? 'lookup_unavailable' : transient ? 'lookup_error' : 'needs_review';
+                editingTransitState = {
+                    loading: false, outcome: state, request: null, receipt: null,
+                    message: (state === 'lookup_unavailable' ? '目前離線或網路不可用。' : state === 'lookup_error' ? '原付款狀態查詢暫時失敗。' : '原付款狀態回應異常，需人工核對。') + (error.message || error) +
+                        (state === 'needs_review' ? '為避免重複扣款，付款方式已鎖定。' : '付款方式暫時鎖定；可按「重新查詢原付款狀態」，不會建立新 requestId。')
+                };
                 applyEditingTransitControls();
             }
         }
 
         async function embeddedTicketDeleteForPaymentSwitch(request) {
-            if (!request || !request.requestId) throw new Error('找不到原 pending 交接識別碼，不能切換付款方式。');
+            if (!request || !request.requestId || !request.sourceRecordId) throw new Error('找不到原 pending 交接的 requestId 或 sourceRecordId，不能切換付款方式。');
+            const expected = {
+                requestId: String(request.requestId), source: 'personal-cloud-ledger',
+                sourceRecordId: String(request.sourceRecordId), amount: Number(request.amount),
+                memo: String(request.memo || ''), date: String(request.date || ''),
+                provisionalRequestIds: Array.isArray(request.provisionalRequestIds) ? request.provisionalRequestIds.map(String) : []
+            };
             const result = await embeddedTicketPostGas({
                 action: 'delete_transit_handoff', source: 'personal-cloud-ledger',
-                requestId: String(request.requestId), sourceRecordId: String(request.sourceRecordId || '')
-            }, 12000);
-            if (result.deleted === false || ['needs_review','duplicate_conflict','already_deducted'].includes(String(result.outcome || ''))) {
-                throw new Error(result.message || '電子票證管家未確認安全取消原交接。');
-            }
+                requestId: expected.requestId, sourceRecordId: expected.sourceRecordId
+            }, 30000);
+            if (result.deleted !== true && result.alreadyMissing !== true) throw new Error(result.message || '電子票證管家沒有明確確認刪除原交接。');
+            const deletedAt = new Date().toISOString();
             try {
-                await embeddedTicketPostPersonalGas({ action: 'cancel_transit_handoff', requestId: String(request.requestId) }, 9000);
-            } catch (mirrorError) {
-                embeddedTicketQueueRemoteHandoffDelete(request, mirrorError.message || String(mirrorError));
-                const pending = embeddedTicketReadDeleteOutbox();
-                embeddedTicketWriteDeleteOutbox(pending.map(x => String(x.requestId) === String(request.requestId)
-                    ? { ...x, remoteDeletedAt: new Date().toISOString() } : x));
-                embeddedTicketScheduleDeleteRetry();
-                throw new Error('電子票證端已安全刪除原交接，但個人帳本鏡像同步失敗；已排入背景重試，暫不啟動 Line Pay。' + (mirrorError.message || ''));
+                const verified = await embeddedTicketFindSourceRecord(expected.sourceRecordId, 30000);
+                if (!embeddedTicketSourceLookupIsClear(verified)) throw new Error('刪除後 sourceRecordId 查詢未確認 not_found，或仍有 requestIds／交易／收據；不可啟動 Line Pay。');
+                const provisionalIds = Array.isArray(request.provisionalRequestIds) ? request.provisionalRequestIds : [];
+                for (const id of Array.from(new Set([expected.requestId, ...provisionalIds])).filter(Boolean)) {
+                    await embeddedTicketCancelPersonalMirrorIfExists(id, expected);
+                }
+                await embeddedTicketCleanupLocalSourceQueue(expected.sourceRecordId, [expected.requestId, ...provisionalIds], expected);
+                return true;
+            } catch (syncOrVerifyError) {
+                try {
+                    embeddedTicketQueueRemoteHandoffDelete(expected, syncOrVerifyError.message || String(syncOrVerifyError));
+                    const pending = embeddedTicketReadDeleteOutbox();
+                    embeddedTicketWriteDeleteOutbox(pending.map(x => String(x.requestId) === expected.requestId ? { ...x, remoteDeletedAt: deletedAt } : x));
+                    embeddedTicketScheduleDeleteRetry();
+                } catch (outboxError) { console.error('遠端已刪除，但無法保存鏡像清理 outbox：', outboxError); }
+                throw new Error('電子票證端已回覆刪除，但來源二次核對或個人 GAS 鏡像同步尚未完成；已保留原始帳目，暫不啟動 Line Pay。' + (syncOrVerifyError.message || ''));
             }
-            embeddedTicketRemoveQueueRequest(request.requestId);
-            embeddedTicketRemoveRemoteHandoffDelete(request.requestId);
-            localStorage.setItem(embeddedTicketHistoryKey(), JSON.stringify(embeddedTicketReadHistory().filter(x => String(x.requestId) !== String(request.requestId))));
-            return true;
         }
 
         function updRT() {
@@ -2268,20 +2395,20 @@
             const existingBefore = wasEditing ? db.find(row => String(row.id) === sourceId) : null;
             if (wasEditing && !existingBefore) return toast('找不到原始帳目，請重新開啟編輯。');
             if (wasEditing && editingTransitState.loading) return toast('正在查詢原支出的電子票證狀態，請稍候再儲存。');
+            if (wasEditing && ['lookup_error','lookup_unavailable'].includes(String(editingTransitState.outcome || ''))) return toast('原付款狀態尚未查詢成功，請先按「重新查詢原付款狀態」，不可先修改帳目或付款方式。');
 
             const transitChosen = rTyp === 'expense' && $('r-send-to-transit').checked;
-            const linePayChosen = $('r-open-linepay').checked;
+            const linePayChosen = rTyp === 'expense' && $('r-open-linepay').checked;
             if (transitChosen && linePayChosen) return toast('選卡扣款與 Line Pay 只能選擇一種付款方式。');
 
             const outcome = wasEditing ? String(editingTransitState.outcome || 'needs_review') : 'not_found';
-            const locked = wasEditing && ['processing','unknown','needs_review','duplicate_conflict'].includes(outcome);
+            const locked = wasEditing && ['processing','unknown','needs_review','duplicate_conflict','lookup_error','lookup_unavailable'].includes(outcome);
             const completed = wasEditing && outcome === 'completed';
             const dateValue = String($('r-date').value || '');
-            const paymentDataChanged = wasEditing && (Number(existingBefore.amount) !== amount || String(existingBefore.date || '') !== dateValue);
+            const paymentDataChanged = wasEditing && (Number(existingBefore.amount) !== amount || String(existingBefore.date || '') !== dateValue || String(existingBefore.note || '') !== String($('r-note').value.trim()));
             const recordTypeChanged = wasEditing && String(existingBefore.type || '') !== String(rTyp || '');
             if (locked && recordTypeChanged) return toast('原電子票證交易狀態尚未確認，不能變更帳目類型；請先人工核對。');
             if (completed && recordTypeChanged) return toast('此筆明細已有完成的電子票證扣款紀錄，不能直接變更帳目類型或付款方式。');
-            if (outcome === 'pending' && recordTypeChanged && !linePayChosen) return toast('這筆支出已有待處理選卡交接；如要改變帳目類型，請先選擇 Line Pay 以安全取消原交接，或先取消交接。');
             if (locked && (transitChosen || linePayChosen)) return toast('原電子票證交易狀態尚未確認，付款方式暫時鎖定；請先查詢原 requestId。');
             if (locked && paymentDataChanged) return toast('原電子票證交易狀態尚未確認，不能變更金額或日期；請先人工核對。');
             if (completed && (linePayChosen || !transitChosen)) return toast('此筆明細已有完成的電子票證扣款紀錄，不能直接更換付款方式或再次扣款。');
@@ -2289,13 +2416,13 @@
 
             const pendingRequest = outcome === 'pending' ? editingTransitState.request : null;
             if (outcome === 'pending' && !pendingRequest?.requestId) return toast('已找到 pending 交接，但未取得原 requestId；請先核對，不可建立新交接。');
-            if (outcome === 'pending' && paymentDataChanged && !transitChosen) {
-                return toast('這筆支出已有待處理選卡交接；修改金額或日期前，請先選擇選卡扣款，系統會先安全取消舊交接再建立新 requestId。');
-            }
-            const mustCancelPending = outcome === 'pending' && (linePayChosen || (transitChosen && paymentDataChanged));
+            const mustCancelPending = outcome === 'pending' && (linePayChosen || paymentDataChanged || recordTypeChanged);
             if (mustCancelPending) {
+                toast(linePayChosen
+                    ? '正在安全取消原電子票證交接；確認雲端清除及來源核對前不會啟動 Line Pay。'
+                    : '正在安全取消原電子票證交接；確認雲端清除及來源核對前不會套用這次明細變更。');
                 try { await embeddedTicketDeleteForPaymentSwitch(pendingRequest); }
-                catch (error) { return toast('無法安全取消原交接，未變更付款方式，也不會執行其他付款：' + (error.message || error)); }
+                catch (error) { return toast('無法安全取消原交接，未變更付款方式，也不會啟動 Line Pay：' + (error.message || error)); }
             }
             if (outcome === 'pending' && !transitChosen && !linePayChosen) {
                 // 使用者未明確改變付款選項時，保留原 pending 交接，不把一般編輯視為付款切換。
@@ -2337,7 +2464,7 @@
 
             const paymentRecord = newlyCreatedRecord || editedRecord;
             const needsNewTicket = transitChosen && paymentRecord &&
-                (!wasEditing || ['not_found','cancelled'].includes(outcome) || (outcome === 'pending' && paymentDataChanged));
+                (!wasEditing || ['not_found','cancelled'].includes(outcome) || (outcome === 'pending' && (paymentDataChanged || recordTypeChanged)));
             if (needsNewTicket) {
                 ticketRequest = createEmbeddedTicketRequest({
                     sourceRecordId: String(paymentRecord.id), amount: paymentRecord.amount,
@@ -3077,8 +3204,8 @@
     </script>
 <script>
 /* PERSONAL_LEDGER_BUILD_20261229_02 */
-const PERSONAL_LEDGER_BUILD_VERSION = '2026.12.30.1';
-const PERSONAL_LEDGER_HANDOFF_BATCH = 'HANDOFF-20261228-04-P';
+const PERSONAL_LEDGER_BUILD_VERSION = '2026.12.31.1';
+const PERSONAL_LEDGER_HANDOFF_BATCH = 'HANDOFF-20261231-02-P';
 /* ===== 本機優先電子票證選卡扣款（內嵌於帳本單檔 PWA） ===== */
 const EMBEDDED_TICKET_DB_KEY = 'TransitApp_Data';
 const EMBEDDED_TICKET_MODE_KEY = 'TransitApp_AdvancedMode_CloudVerified';
@@ -3103,8 +3230,13 @@ let embeddedTicketRetryAttempt = 0;
 let embeddedTicketDeleteRetryTimer = null;
 let embeddedTicketDeleteRetryAttempt = 0;
 let embeddedTicketDeleteFlushPromise = null;
+let embeddedTicketReceiptMirrorFlushPromise = null;
+let embeddedTicketReceiptMirrorRetryTimer = null;
+let embeddedTicketReceiptMirrorRetryAttempt = 0;
+let embeddedTicketLastReceiptMirrorSyncError = '';
 let embeddedTicketCancelInFlight = new Set();
 let embeddedTicketPreviewLoading = new Set();
+let embeddedTicketApiDiagnostics = { source: EMBEDDED_TICKET_SOURCE, sourceRecordId: '', requestId: '', updatedAt: '', stages: [] };
 const EMBEDDED_TICKET_RETRY_DELAYS = [5000, 10000, 20000, 40000, 80000, 120000];
 
 function embeddedTicketQueueKey() {
@@ -3291,18 +3423,22 @@ function embeddedTicketQueueRemoteHandoffDelete(item, lastError, operation = 'ca
   const id = String(item.requestId);
   const existing = items.find(x => String(x.requestId) === id);
   const safeOperation = operation === 'purge-completed' ? 'purge-completed' : 'cancel';
+  const sourceRecordId = String(item.sourceRecordId || existing && existing.sourceRecordId || existing && existing.item && existing.item.sourceRecordId || '');
+  if (!sourceRecordId) throw new Error('缺少原始 sourceRecordId，無法安全排入雲端清理。');
   const entry = {
     requestId: id,
     source: String(item.source || EMBEDDED_TICKET_SOURCE),
+    sourceRecordId,
     operation: safeOperation,
     queuedAt: existing && existing.queuedAt || new Date().toISOString(),
     attemptCount: Number(existing && existing.attemptCount || 0),
     lastError: String(lastError || existing && existing.lastError || ''),
-    item: JSON.parse(JSON.stringify(item))
+    ...(existing && existing.remoteDeletedAt ? { remoteDeletedAt: existing.remoteDeletedAt } : {}),
+    item: JSON.parse(JSON.stringify({ ...item, sourceRecordId }))
   };
   const next = existing ? items.map(x => String(x.requestId) === id ? entry : x) : [...items, entry];
   embeddedTicketWriteDeleteOutbox(next);
-  const verify = embeddedTicketReadDeleteOutbox().some(x => String(x.requestId) === id && String(x.operation || 'cancel') === safeOperation);
+  const verify = embeddedTicketReadDeleteOutbox().some(x => String(x.requestId) === id && String(x.operation || 'cancel') === safeOperation && String(x.sourceRecordId || '') === sourceRecordId);
   if (!verify) throw new Error('雲端交接清理待辦未能保存；原待處理資料未移除。');
 }
 
@@ -3377,62 +3513,100 @@ async function embeddedTicketFlushDeleteOutbox() {
         continue;
       }
       const isPurge = String(entry.operation || 'cancel') === 'purge-completed';
+      const source = String(entry.source || EMBEDDED_TICKET_SOURCE);
+      const sourceRecordId = String(entry.sourceRecordId || entry.item && entry.item.sourceRecordId || '');
+      const item = { ...(entry.item || {}), requestId: String(entry.requestId), source, sourceRecordId };
+      if (!sourceRecordId) {
+        allDone = false;
+        const current = embeddedTicketReadDeleteOutbox();
+        embeddedTicketWriteDeleteOutbox(current.map(x => String(x.requestId) === String(entry.requestId)
+          ? { ...x, attemptCount: Number(x.attemptCount || 0) + 1, lastError: '缺少 sourceRecordId，停止自動刪除以避免誤刪。' }
+          : x));
+        continue;
+      }
       try {
         let remoteDeletedAt = String(entry.remoteDeletedAt || '');
         if (!remoteDeletedAt) {
           const deletion = await embeddedTicketPostGas({
             action: isPurge ? 'purge_completed_transit_handoff' : 'delete_transit_handoff',
-            requestId: String(entry.requestId),
-            source: String(entry.source || EMBEDDED_TICKET_SOURCE)
-          }, 7000);
-          if (!isPurge && (deletion.deleted === false ||
-              ['processing','completed','needs_review','duplicate_conflict','already_deducted','unknown'].includes(String(deletion.outcome || '')))) {
-            throw new Error(deletion.message || ('電子票證管家拒絕安全刪除交接：' + String(deletion.outcome || '狀態不明')));
+            requestId: String(entry.requestId), source, sourceRecordId
+          }, 30000);
+          if (!isPurge && ['processing','completed','needs_review','duplicate_conflict','already_deducted','unknown'].includes(String(deletion.outcome || ''))) {
+            throw new Error(deletion.message || ('電子票證管家拒絕安全刪除交接：' + String(deletion.outcome)));
+          }
+          if (!isPurge && deletion.deleted !== true && deletion.alreadyMissing !== true) {
+            throw new Error(deletion.message || ('電子票證管家沒有明確確認刪除：' + String(deletion.outcome || '狀態不明')));
           }
           remoteDeletedAt = new Date().toISOString();
           const latestOutbox = embeddedTicketReadDeleteOutbox();
           embeddedTicketWriteDeleteOutbox(latestOutbox.map(x => String(x.requestId) === String(entry.requestId)
-            ? { ...x, remoteDeletedAt } : x));
+            ? { ...x, sourceRecordId, remoteDeletedAt } : x));
         }
         if (!isPurge) {
-          await embeddedTicketPostPersonalGas({ action: 'cancel_transit_handoff', requestId: String(entry.requestId) }, 9000);
+          // 即使是背景重試，也必須重新確認同一 sourceRecordId 已 not_found 且沒有交易／收據。
+          const verified = await embeddedTicketFindSourceRecord(sourceRecordId, 30000);
+          if (!embeddedTicketSourceLookupIsClear(verified)) {
+            const state = String(verified.outcome || 'unknown');
+            if (['lookup_error','lookup_unavailable'].includes(state)) {
+              allDone = false;
+              const current = embeddedTicketReadDeleteOutbox();
+              embeddedTicketWriteDeleteOutbox(current.map(x => String(x.requestId) === String(entry.requestId)
+                ? { ...x, sourceRecordId, remoteDeletedAt, lastError: String(verified.message || 'sourceRecordId 二次核對暫時失敗。') }
+                : x));
+              continue;
+            }
+            throw new Error('電子票證交接刪除後，sourceRecordId 狀態不是乾淨的 not_found：' + state + '。' + String(verified.message || ''));
+          }
+          const mirrorIds = Array.from(new Set([
+            String(entry.requestId),
+            ...(Array.isArray(item.provisionalRequestIds) ? item.provisionalRequestIds.map(String) : [])
+          ])).filter(Boolean);
+          for (const mirrorId of mirrorIds) await embeddedTicketCancelPersonalMirrorIfExists(mirrorId, item);
+          await embeddedTicketCleanupLocalSourceQueue(sourceRecordId, mirrorIds, item);
         }
         embeddedTicketRemoveRemoteHandoffDelete(entry.requestId);
       } catch (error) {
         const blocked = isPurge ? embeddedTicketIsCompletedPurgeBlocked(error) : embeddedTicketIsDeleteBlocked(error);
-        if (blocked) {
-          embeddedTicketRemoveRemoteHandoffDelete(entry.requestId);
-          let originalResult = null;
-          if (!isPurge) {
-            try {
-              originalResult = await embeddedTicketPostGas({
-                action: 'transit_get_ledger_deduction_result',
-                source: String(entry.source || EMBEDDED_TICKET_SOURCE),
-                requestId: String(entry.requestId)
-              }, 10000);
-            } catch (queryError) {
-              originalResult = { outcome: 'unknown', message: String(queryError && queryError.message || queryError) };
-            }
+        if (blocked && !isPurge) {
+          let sourceState = null;
+          try {
+            sourceState = await embeddedTicketFindSourceRecord(sourceRecordId, 30000);
+          } catch (queryError) {
+            sourceState = { outcome: 'lookup_error', message: String(queryError && queryError.message || queryError) };
           }
-          const item = {
-            ...(entry.item || {}),
-            requestId: String(entry.requestId),
-            source: String(entry.source || EMBEDDED_TICKET_SOURCE),
-            status: 'needs-review',
-            outcome: String(originalResult && originalResult.outcome || 'needs_review'),
-            lastFormalResultQuery: originalResult,
-            needsReviewAt: new Date().toISOString(),
-            needsReviewReason: isPurge
-              ? String(error && error.message || error || '雲端尚未能確認完成交易；保留交接資料供核對。')
-              : '雲端拒絕刪除；已查詢原 requestId 正式交易結果（' + String(originalResult && originalResult.outcome || 'unknown') + '），交接已恢復到需要人工核對，不會重新扣款。'
-          };
-          const queue = embeddedTicketReadQueue();
-          if (!queue.some(x => String(x.requestId) === String(item.requestId))) queue.push(item);
-          embeddedTicketWriteQueue(queue);
-          embeddedTicketMarkSourceRecordStatus(item, 'needs-review', item.transactionId || '');
-          embeddedTicketShowNotice('有一筆交接無法安全清除，已恢復至「需要人工核對」。請先確認電子票證交易。');
+          const remoteWasDeleted = !!(embeddedTicketReadDeleteOutbox().find(x => String(x.requestId) === String(entry.requestId)) || {}).remoteDeletedAt;
+          const safeNotFound = embeddedTicketSourceLookupIsClear(sourceState);
+          const lookupTemporary = ['lookup_error','lookup_unavailable'].includes(String(sourceState && sourceState.outcome || ''));
+          if (safeNotFound && !remoteWasDeleted) {
+            // 刪除請求可能逾時但雲端實際已刪除；來源確認乾淨後，只補標記遠端已刪除，下一輪只同步鏡像。
+            const current = embeddedTicketReadDeleteOutbox();
+            embeddedTicketWriteDeleteOutbox(current.map(x => String(x.requestId) === String(entry.requestId)
+              ? { ...x, sourceRecordId, remoteDeletedAt: new Date().toISOString(), lastError: String(error && error.message || error) }
+              : x));
+            allDone = false;
+          } else if (lookupTemporary) {
+            allDone = false;
+          } else {
+            // 明確拒絕刪除、刪除後鏡像狀態衝突，或找到交易／收據：恢復人工核對，不可視為已取消。
+            embeddedTicketRemoveRemoteHandoffDelete(entry.requestId);
+            const restored = {
+              ...item, status: 'needs-review', outcome: String(sourceState && sourceState.outcome || 'needs_review'),
+              lastFormalSourceLookup: sourceState,
+              needsReviewAt: new Date().toISOString(),
+              needsReviewReason: '雲端拒絕安全刪除，或刪除後來源／鏡像狀態仍有衝突；交接已恢復為需要人工核對。不可重新付款。'
+            };
+            const queue = embeddedTicketReadQueue();
+            const index = queue.findIndex(x => String(x.requestId) === String(item.requestId));
+            if (index >= 0) queue[index] = { ...queue[index], ...restored };
+            else queue.push(restored);
+            embeddedTicketWriteQueue(queue);
+            embeddedTicketMarkSourceRecordStatus(restored, 'needs-review', restored.transactionId || '');
+            embeddedTicketShowNotice('有一筆交接無法安全清除，已恢復至「需要人工核對」。請先確認電子票證交易。');
+          }
         } else {
           allDone = false;
+        }
+        if (embeddedTicketReadDeleteOutbox().some(x => String(x.requestId) === String(entry.requestId))) {
           const current = embeddedTicketReadDeleteOutbox();
           embeddedTicketWriteDeleteOutbox(current.map(x => String(x.requestId) === String(entry.requestId)
             ? { ...x, attemptCount: Number(x.attemptCount || 0) + 1, lastError: String(error && error.message || error || '雲端交接清理尚未確認').slice(0, 500) }
@@ -3614,17 +3788,35 @@ function embeddedTicketPreserveLocalPreferences(remote, local) {
 }
 async function embeddedTicketPostGas(payload, timeoutMs = 3200) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let timedOut = false;
+  const timer = controller ? setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs) : null;
   try {
     const response = await fetch(EMBEDDED_TICKET_GAS_URL, {
       method: 'POST', body: JSON.stringify(payload),
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       ...(controller ? { signal: controller.signal } : {})
     });
-    if (!response.ok) throw new Error('共用 GAS HTTP ' + response.status);
-    const result = await response.json();
-    if (!result || result.status !== 'success') throw new Error((result && result.message) || '共用 GAS 回應異常');
+    if (!response.ok) {
+      const error = new Error('共用 GAS HTTP ' + response.status);
+      error.code = response.status >= 500 ? 'HTTP_5XX' : 'HTTP_' + response.status;
+      throw error;
+    }
+    let result;
+    try { result = await response.json(); } catch (parseError) { const error = new Error('共用 GAS 回應不是有效 JSON。'); error.code = 'INVALID_RESPONSE'; throw error; }
+    if (!result || result.status !== 'success') {
+      const error = new Error((result && result.message) || '共用 GAS 回應異常');
+      error.code = 'API_ERROR';
+      throw error;
+    }
     return result;
+  } catch (error) {
+    if (timedOut || error && error.name === 'AbortError') {
+      const timeoutError = new Error('共用 GAS 請求逾時（' + timeoutMs + 'ms）。');
+      timeoutError.code = 'ETIMEDOUT';
+      throw timeoutError;
+    }
+    if (!error.code && (!navigator.onLine || error instanceof TypeError)) error.code = 'NETWORK';
+    throw error;
   } finally { if (timer) clearTimeout(timer); }
 }
 
@@ -3653,64 +3845,585 @@ function embeddedTicketHandoffPayload(request) {
   };
 }
 
-async function embeddedTicketEnsureFormalHandoff(request) {
-  const payload = embeddedTicketHandoffPayload(request);
-  // 先建立電子票證端正式交接，再建立個人帳本端鏡像；兩端均以相同 requestId 冪等建立。
-  await embeddedTicketPostGas({ action: 'create_transit_handoff', request: payload }, 10000);
-  await embeddedTicketPostPersonalGas({ action: 'create_transit_handoff', request: payload }, 10000);
-}
-
-function embeddedTicketNormalizeApiPreview(raw, card) {
-  if (!raw || raw.previewOnly !== true || String(raw.cardId || '') !== String(card.cardId || card.id || '')) return null;
-  const balance = Number(raw.balanceBeforeDeduction ?? raw.balance);
-  const amount = Number(raw.deductionAmount);
-  const afterDeduction = Number(raw.balanceAfterDeduction);
-  const autoTopup = Number(raw.estimatedAutoTopupAmount);
-  const afterAutoTopup = Number(raw.estimatedBalanceAfterAutoTopup ?? raw.balanceAfterEstimatedAutoTopup ?? raw.estimatedFinalBalance);
-  if (![balance, amount, afterDeduction, autoTopup, afterAutoTopup].every(Number.isFinite) || amount <= 0 || autoTopup < 0) return null;
-  return {
-    cardId: String(raw.cardId), balance, amount, afterDeduction,
-    autoTopupRequired: raw.autoTopupRequired === true,
-    autoTopup,
-    afterAutoTopup,
-    estimatedBalanceAfterAutoTopup: afterAutoTopup,
-    sufficient: afterDeduction >= 0,
-    balanceUpdatedAt: String(raw.balanceUpdatedAt || ''),
-    previewOnly: true
+function embeddedTicketResetApiDiagnostics(request) {
+  embeddedTicketApiDiagnostics = {
+    source: EMBEDDED_TICKET_SOURCE,
+    sourceRecordId: String(request && request.sourceRecordId || ''),
+    requestId: String(request && request.requestId || ''),
+    updatedAt: new Date().toISOString(), stages: []
   };
 }
+function embeddedTicketRecordApiDiagnostic(stage, request, details = {}) {
+  if (!embeddedTicketApiDiagnostics || embeddedTicketApiDiagnostics.sourceRecordId !== String(request && request.sourceRecordId || '')) {
+    embeddedTicketResetApiDiagnostics(request);
+  }
+  const item = {
+    at: new Date().toISOString(), stage: String(stage || ''),
+    source: EMBEDDED_TICKET_SOURCE,
+    sourceRecordId: String(request && request.sourceRecordId || ''),
+    requestId: String(request && request.requestId || ''),
+    ...details
+  };
+  embeddedTicketApiDiagnostics.requestId = String(request && request.requestId || embeddedTicketApiDiagnostics.requestId || '');
+  embeddedTicketApiDiagnostics.updatedAt = item.at;
+  embeddedTicketApiDiagnostics.stages.push(item);
+  if (embeddedTicketApiDiagnostics.stages.length > 80) embeddedTicketApiDiagnostics.stages.splice(0, embeddedTicketApiDiagnostics.stages.length - 80);
+  return item;
+}
+function embeddedTicketDiagnosticsText() {
+  const value = embeddedTicketApiDiagnostics || {};
+  return JSON.stringify({
+    source: value.source || EMBEDDED_TICKET_SOURCE,
+    sourceRecordId: value.sourceRecordId || '',
+    canonicalRequestId: value.requestId || (embeddedTicketRequest && embeddedTicketRequest.requestId) || '',
+    updatedAt: value.updatedAt || '',
+    stages: (value.stages || []).map(x => ({
+      at: x.at, stage: x.stage, requestId: x.requestId, cardId: x.cardId,
+      cardName: x.cardName, balanceRawValue: x.balanceRawValue,
+      balanceRawType: x.balanceRawType, balanceUpdatedAt: x.balanceUpdatedAt,
+      missingFields: x.missingFields, found: x.found, cardsCount: x.cardsCount,
+      outcome: x.outcome, message: x.message
+    }))
+  }, null, 2);
+}
+async function embeddedTicketCopyDiagnostics() {
+  const text = embeddedTicketDiagnosticsText();
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const area = document.createElement('textarea');
+      area.value = text; area.style.position = 'fixed'; area.style.opacity = '0';
+      document.body.appendChild(area); area.select();
+      const ok = document.execCommand('copy'); area.remove();
+      if (!ok) throw new Error('瀏覽器未允許複製診斷資料。');
+    }
+    embeddedTicketShowNotice('已複製電子票證 API 診斷資料。');
+  } catch (error) {
+    embeddedTicketShowNotice('無法自動複製診斷資料：' + (error.message || error));
+  }
+}
+function embeddedTicketOutcomeOf(result) {
+  return String(result && (result.outcome || result.requestStatus || result.data && (result.data.outcome || result.data.status)) || '').toLowerCase();
+}
+function embeddedTicketRequestIdOf(result) {
+  const top = String(result && (result.requestId || result.canonicalRequestId) || '');
+  const data = result && (result.data || result.request || result.handoff);
+  const nested = String(data && data.requestId || '');
+  const receiptId = String(result && result.receipt && result.receipt.requestId || data && data.receipt && data.receipt.requestId || '');
+  const ids = [top, nested, receiptId].filter(Boolean);
+  if (new Set(ids).size > 1) throw new Error('電子票證 API 頂層、data 與 receipt.requestId 不一致；已停止操作。');
+  return top || nested || receiptId;
+}
+function embeddedTicketAssertHandoffEcho(data, expected, requestId, label = '電子票證交接') {
+  if (!data || typeof data !== 'object') throw new Error(label + '缺少完整來源資料，無法核對原始支出。');
+  const actualSource = String(data.source || '');
+  const actualSourceRecordId = String(data.sourceRecordId || '');
+  const actualRequestId = String(data.requestId || '');
+  const actualAmount = Number(data.amount);
+  const actualDate = String(data.date || '');
+  const actualMemo = String(data.memo == null ? '' : data.memo);
+  if (actualSource !== EMBEDDED_TICKET_SOURCE || actualSourceRecordId !== String(expected.sourceRecordId || '') ||
+      (!actualRequestId || (requestId && actualRequestId !== String(requestId))) || !Number.isFinite(actualAmount) || actualAmount !== Number(expected.amount) ||
+      actualDate !== String(expected.date || '') || actualMemo !== String(expected.memo || '')) {
+    throw new Error(label + '的 source、sourceRecordId、requestId、amount、date 或 memo 與原始支出不一致；已停止扣款。');
+  }
+  return true;
+}
+function embeddedTicketValidateFormalReceipt(receipt, expected, requestId) {
+  const required = ['requestId','source','sourceRecordId','transactionId','cardId','actualDeductedAmount',
+    'balanceBeforeDeduction','balanceAfterDeduction','actualAutoTopupAmount','autoTopupTransactionId',
+    'balanceBeforeAutoTopup','balanceAfterAutoTopup','finalBalance','balanceUpdatedAt','completedDate','memo','executedAt'];
+  const missing = required.filter(key => !receipt || receipt[key] === undefined || receipt[key] === null);
+  const numeric = ['actualDeductedAmount','balanceBeforeDeduction','balanceAfterDeduction','actualAutoTopupAmount',
+    'balanceBeforeAutoTopup','balanceAfterAutoTopup','finalBalance'];
+  if (missing.length) throw new Error('正式 receipt 缺少欄位：' + missing.join('、') + '。');
+  if (String(receipt.requestId) !== String(requestId) || String(receipt.source) !== EMBEDDED_TICKET_SOURCE ||
+      String(receipt.sourceRecordId) !== String(expected.sourceRecordId || '') ||
+      numeric.some(key => !Number.isFinite(Number(receipt[key]))) ||
+      Number(receipt.actualDeductedAmount) !== Number(expected.amount) ||
+      String(receipt.completedDate || '') !== String(expected.date || '') ||
+      typeof receipt.memo !== 'string' ||
+      !String(receipt.transactionId || '') || !String(receipt.cardId || '') ||
+      !Number.isFinite(Date.parse(String(receipt.balanceUpdatedAt || ''))) ||
+      !Number.isFinite(Date.parse(String(receipt.executedAt || '')))) {
+    throw new Error('正式 receipt 的來源、來源帳目、金額、日期、明細或交易欄位與原始支出不一致。');
+  }
+  if (String(receipt.outcome || '') !== 'completed' || typeof receipt.autoTopupTriggered !== 'boolean' ||
+      receipt.autoTopupTriggered !== (Number(receipt.actualAutoTopupAmount) > 0) ||
+      !String(receipt.cardName || '') ||
+      Math.abs(Number(receipt.balanceBeforeAutoTopup) - Number(receipt.balanceAfterDeduction)) > 0.000001 ||
+      Math.abs(Number(receipt.finalBalance) - Number(receipt.balanceAfterAutoTopup)) > 0.000001 ||
+      (Number(receipt.actualAutoTopupAmount) > 0 && !String(receipt.autoTopupTransactionId || '')) ||
+      (Number(receipt.actualAutoTopupAmount) === 0 && String(receipt.autoTopupTransactionId || ''))) {
+    throw new Error('正式 receipt 的自動儲值／最終餘額欄位不一致。');
+  }
+  return true;
+}
+async function embeddedTicketFindSourceRecord(sourceRecordId, timeoutMs = 30000) {
+  if (!navigator.onLine) {
+    const error = new Error('目前離線，無法查詢原始支出交接狀態。'); error.code = 'NETWORK'; throw error;
+  }
+  const result = await embeddedTicketPostGas({
+    action: 'find_transit_handoff_by_source_record',
+    source: EMBEDDED_TICKET_SOURCE, sourceRecordId: String(sourceRecordId)
+  }, Math.max(30000, Number(timeoutMs) || 30000));
+  if (String(result.source || '') !== EMBEDDED_TICKET_SOURCE || String(result.sourceRecordId || '') !== String(sourceRecordId)) {
+    const error = new Error('sourceRecordId 查詢回應的 source 或 sourceRecordId 不一致。'); error.code = 'INVALID_RESPONSE'; throw error;
+  }
+  const outcome = embeddedTicketOutcomeOf(result);
+  if (!outcome) { const error = new Error('sourceRecordId 查詢沒有回傳有效 outcome。'); error.code = 'INVALID_RESPONSE'; throw error; }
+  return { ...result, outcome };
+}
+function embeddedTicketSourceLookupIsClear(result) {
+  if (!result || String(result.outcome || '') !== 'not_found') return false;
+  if (result.data !== undefined && (!result.data || typeof result.data !== 'object' || Array.isArray(result.data))) return false;
+  const data = result.data && typeof result.data === 'object' ? result.data : {};
+  const rawTransactions = result.transactions !== undefined ? result.transactions : data.transactions;
+  const rawRequestIds = result.requestIds !== undefined ? result.requestIds : data.requestIds;
+  if ((rawTransactions !== undefined && !Array.isArray(rawTransactions)) ||
+      (rawRequestIds !== undefined && !Array.isArray(rawRequestIds))) return false;
+  const transactions = Array.isArray(rawTransactions) ? rawTransactions : [];
+  const requestIds = Array.isArray(rawRequestIds) ? rawRequestIds : [];
+  return transactions.length === 0 && requestIds.length === 0 && !result.receipt && !data.receipt;
+}
+function embeddedTicketQueueForSourceRecord(sourceRecordId) {
+  return embeddedTicketReadQueue().filter(item => item && String(item.sourceRecordId || '') === String(sourceRecordId || ''));
+}
+function embeddedTicketSetRecordCanonicalId(sourceRecordId, requestId, status = 'pending-select') {
+  if (!sourceRecordId || !requestId || !Array.isArray(db)) return;
+  const record = db.find(row => String(row.id) === String(sourceRecordId));
+  if (!record) return;
+  record.transitRequestId = String(requestId);
+  record.transitPaymentStatus = String(status);
+  if (status !== 'completed') delete record.transitTransactionId;
+  saveDB();
+}
+function embeddedTicketAdoptCanonicalRequest(request, canonicalRequestId, expectedStatus = 'pending') {
+  const canonical = String(canonicalRequestId || '');
+  const sourceRecordId = String(request && request.sourceRecordId || '');
+  if (!canonical || !sourceRecordId) throw new Error('缺少 canonical requestId 或原始 sourceRecordId。');
+  const queue = embeddedTicketReadQueue();
+  const related = queue.filter(item => item && String(item.sourceRecordId || '') === sourceRecordId);
+  const invalid = related.filter(item => String(item.requestId || '') !== canonical &&
+    (String(item.status || '') !== 'pending-select' || item.claimToken || item.transactionId || item.completedAt || embeddedTicketQueueHasTransaction(embeddedTicketReadSnapshot() || {}, item.requestId)));
+  if (invalid.length) throw new Error('同一 sourceRecordId 的本機佇列已有非 pending-select 或交易資料；不能自動合併 requestId，需人工核對。');
+  const provisionalIds = Array.from(new Set([
+    ...(Array.isArray(request.provisionalRequestIds) ? request.provisionalRequestIds.map(String) : []),
+    ...related.map(item => String(item.requestId || '')).filter(id => id && id !== canonical)
+  ])).filter(id => id !== canonical);
+  const canonicalItem = related.find(item => String(item.requestId) === canonical) || {};
+  const nextRequest = {
+    ...canonicalItem, ...request,
+    requestId: canonical, source: EMBEDDED_TICKET_SOURCE,
+    sourceRecordId, provisionalRequestIds: provisionalIds
+  };
+  delete nextRequest.lastPreview;
+  if (expectedStatus === 'pending') nextRequest.status = 'pending-select';
+  else if (expectedStatus === 'completed') nextRequest.status = 'completed-api';
+  else nextRequest.status = 'needs-review';
+  const nextQueue = queue.filter(item => !item || String(item.sourceRecordId || '') !== sourceRecordId);
+  if (expectedStatus !== 'completed') nextQueue.push(nextRequest);
+  embeddedTicketWriteQueue(nextQueue);
+  Object.assign(request, nextRequest);
+  request.requestId = canonical;
+  if (typeof embeddedTicketRequest !== 'undefined' && embeddedTicketRequest && String(embeddedTicketRequest.sourceRecordId || '') === sourceRecordId) {
+    embeddedTicketRequest = request;
+  }
+  embeddedTicketSetRecordCanonicalId(sourceRecordId, canonical, expectedStatus === 'completed' ? 'completed' : expectedStatus === 'pending' ? 'pending-select' : 'needs-review');
+  embeddedTicketApiDiagnostics.requestId = canonical;
+  return provisionalIds;
+}
+async function embeddedTicketCancelPersonalMirrorIfExists(requestId, expectedRequest) {
+  const id = String(requestId || '');
+  if (!id) return { missing: true };
+  let result;
+  try {
+    result = await embeddedTicketPostPersonalGas({ action: 'get_transit_handoff', requestId: id }, 30000);
+  } catch (error) {
+    if (/找不到這筆電子票證扣款交接資料/.test(String(error && error.message || error))) return { missing: true };
+    throw error;
+  }
+  const mirror = result && result.data;
+  if (!mirror || String(mirror.requestId || '') !== id || String(mirror.source || '') !== EMBEDDED_TICKET_SOURCE) {
+    throw new Error('個人 GAS provisional 鏡像資料不完整或來源不一致，停止切換 canonical requestId。');
+  }
+  if (expectedRequest) {
+    if (String(mirror.sourceRecordId || '') !== String(expectedRequest.sourceRecordId || '') ||
+        Number(mirror.amount) !== Number(expectedRequest.amount) || String(mirror.date || '') !== String(expectedRequest.date || '') ||
+        String(mirror.memo == null ? '' : mirror.memo) !== String(expectedRequest.memo || '')) {
+      throw new Error('個人 GAS provisional 鏡像內容與原始支出不一致，停止自動清理。');
+    }
+  }
+  const status = String(mirror.status || '');
+  if (status === 'cancelled') return { cancelled: true, alreadyCancelled: true };
+  if (status !== 'pending') throw new Error('個人 GAS provisional 鏡像已進入 ' + (status || '未知') + ' 狀態，不能安全清理。');
+  const cancelled = await embeddedTicketPostPersonalGas({ action: 'cancel_transit_handoff', requestId: id }, 30000);
+  if (!cancelled || cancelled.status !== 'success' || !cancelled.data || String(cancelled.data.status || '') !== 'cancelled') {
+    throw new Error('個人 GAS 沒有明確確認 provisional 鏡像已取消。');
+  }
+  return { cancelled: true };
+}
+async function embeddedTicketEnsureCanonicalPersonalMirror(request, provisionalIds = [], remoteOutcome = 'pending') {
+  for (const id of Array.from(new Set((provisionalIds || []).map(String))).filter(x => x && x !== String(request.requestId))) {
+    await embeddedTicketCancelPersonalMirrorIfExists(id, request);
+  }
+  let existing = null;
+  try {
+    existing = await embeddedTicketPostPersonalGas({ action: 'get_transit_handoff', requestId: String(request.requestId) }, 30000);
+  } catch (error) {
+    if (!/找不到這筆電子票證扣款交接資料/.test(String(error && error.message || error))) throw error;
+  }
+  if (existing && existing.data) {
+    embeddedTicketAssertHandoffEcho(existing.data, request, request.requestId, '個人 GAS canonical 鏡像');
+    const status = String(existing.data.status || '');
+    if (remoteOutcome === 'pending' && status !== 'pending') throw new Error('電子票證端為 pending，但個人 GAS canonical 鏡像不是 pending；需人工核對。');
+    if (remoteOutcome === 'processing' && !['pending','processing','needs-review'].includes(status)) throw new Error('個人 GAS canonical 鏡像狀態與電子票證端 processing 不一致。');
+    if (remoteOutcome === 'needs_review' && !['pending','needs-review'].includes(status)) throw new Error('個人 GAS canonical 鏡像狀態與電子票證端 needs_review 不一致。');
+    if (remoteOutcome === 'completed' && !['pending','completed'].includes(status)) throw new Error('個人 GAS canonical 鏡像狀態與電子票證端 completed 不一致。');
+  } else {
+    const created = await embeddedTicketPostPersonalGas({ action: 'create_transit_handoff', request: embeddedTicketHandoffPayload(request) }, 30000);
+    embeddedTicketAssertHandoffEcho(created && created.data, request, request.requestId, '個人 GAS canonical 鏡像建立回應');
+    if (String(created.data.status || '') !== 'pending') throw new Error('個人 GAS canonical 鏡像建立後狀態不是 pending。');
+  }
+  if (remoteOutcome === 'processing' || remoteOutcome === 'needs_review') {
+    await embeddedTicketPostPersonalGas({
+      action: 'mark_transit_handoff_needs_review', source: EMBEDDED_TICKET_SOURCE,
+      requestId: String(request.requestId), outcome: remoteOutcome,
+      reason: request.remoteMessage || ('電子票證端目前狀態：' + remoteOutcome)
+    }, 30000);
+  }
+  return true;
+}
+async function embeddedTicketCleanupLocalSourceQueue(sourceRecordId, extraRequestIds = [], expectedRequest = null) {
+  const related = embeddedTicketQueueForSourceRecord(sourceRecordId);
+  const ids = Array.from(new Set([
+    ...(extraRequestIds || []).map(String),
+    ...related.map(item => String(item.requestId || ''))
+  ])).filter(Boolean);
+  const sourceRequest = expectedRequest || related[0] || null;
+  for (const id of ids) await embeddedTicketCancelPersonalMirrorIfExists(id, sourceRequest ? { ...sourceRequest, sourceRecordId } : null);
+  const idSet = new Set(ids);
+  const nextQueue = embeddedTicketReadQueue().filter(item => !item ||
+    (String(item.sourceRecordId || '') !== String(sourceRecordId) && !idSet.has(String(item.requestId || ''))));
+  embeddedTicketWriteQueue(nextQueue);
+  const outbox = embeddedTicketReadDeleteOutbox().filter(item => !item || !idSet.has(String(item.requestId || '')));
+  embeddedTicketWriteDeleteOutbox(outbox);
+  if (Array.isArray(db)) {
+    const record = db.find(row => String(row.id) === String(sourceRecordId));
+    if (record && (idSet.has(String(record.transitRequestId || '')) || ids.length === 0)) {
+      delete record.transitRequestId; delete record.transitPaymentStatus; delete record.transitTransactionId;
+      delete record.transitDeductionReceipt; saveDB();
+    }
+  }
+  return ids;
+}
+async function embeddedTicketEnsureFormalHandoff(request, allowCancelledRecovery = true) {
+  const originalProvisionalId = String(request.requestId || '');
+  const payload = embeddedTicketHandoffPayload(request);
+  const response = await embeddedTicketPostGas({ action: 'create_transit_handoff', request: payload }, 30000);
+  const outcome = embeddedTicketOutcomeOf(response);
+  const canonicalId = embeddedTicketRequestIdOf(response);
+  const responseData = response.data || response.request || response.handoff || null;
+  const receipt = response.receipt || responseData && responseData.receipt || null;
+  const sourceRecordId = String(response.sourceRecordId || responseData && responseData.sourceRecordId || receipt && receipt.sourceRecordId || '');
+  if (sourceRecordId !== String(request.sourceRecordId || '')) {
+    throw new Error('create_transit_handoff 回傳的 sourceRecordId 與原始支出不一致；已停止使用此 requestId。');
+  }
+  if (['pending','cancelled','processing','needs_review'].includes(outcome) && responseData) {
+    embeddedTicketAssertHandoffEcho(responseData, request, canonicalId, '電子票證 create_transit_handoff');
+  } else if (['pending','cancelled'].includes(outcome)) {
+    throw new Error('電子票證 create_transit_handoff 缺少可核對的 data；已停止後續 API。');
+  }
+  if (outcome === 'completed') embeddedTicketValidateFormalReceipt(receipt, request, canonicalId);
+  if (outcome === 'duplicate_conflict') {
+    embeddedTicketUpdateQueueRequest(originalProvisionalId, { status: 'needs-review', outcome, needsReviewAt: new Date().toISOString(), needsReviewReason: String(response.message || '同一來源出現交接衝突。') });
+    embeddedTicketMarkSourceRecordStatus(request, 'needs-review', '');
+    embeddedTicketRecordApiDiagnostic('create_transit_handoff', request, { outcome, requestIds: response.requestIds || [], message: String(response.message || '') });
+    return { outcome, request, receipt: null, response };
+  }
+  if (outcome === 'needs_review' && !responseData) {
+    const message = String(response.message || '電子票證端回報 needs_review，但未提供可核對的原交接資料。');
+    embeddedTicketUpdateQueueRequest(originalProvisionalId, { status: 'needs-review', outcome, needsReviewAt: new Date().toISOString(), needsReviewReason: message });
+    embeddedTicketMarkSourceRecordStatus(request, 'needs-review', '');
+    embeddedTicketRecordApiDiagnostic('create_transit_handoff', request, {
+      outcome, remoteRequestId: canonicalId, requestIds: response.requestIds || [],
+      message: message + ' 頂層 requestId 未經 data 核對，不作為 canonical ID。'
+    });
+    request.remoteMessage = message;
+    return { outcome, request, receipt: null, response };
+  }
+  if (outcome === 'processing' && !responseData) {
+    const message = String(response.message || '電子票證端回報 processing，但未提供可核對的原交接資料。');
+    embeddedTicketUpdateQueueRequest(originalProvisionalId, { status: 'needs-review', outcome: 'processing', needsReviewAt: new Date().toISOString(), needsReviewReason: message });
+    embeddedTicketMarkSourceRecordStatus(request, 'needs-review', '');
+    embeddedTicketRecordApiDiagnostic('create_transit_handoff', request, { outcome, remoteRequestId: canonicalId, message });
+    request.remoteMessage = message;
+    return { outcome: 'processing', request, receipt: null, response };
+  }
+  if (!canonicalId) {
+    embeddedTicketUpdateQueueRequest(originalProvisionalId, { status: 'needs-review', outcome: outcome || 'unknown', needsReviewAt: new Date().toISOString(), needsReviewReason: String(response.message || '電子票證未回傳可驗證的 canonical requestId。') });
+    embeddedTicketMarkSourceRecordStatus(request, 'needs-review', '');
+    throw new Error('電子票證 create_transit_handoff 未回傳可驗證的 canonical requestId；已停止後續 API。' + String(response.message || ''));
+  }
 
+  if (outcome === 'cancelled') {
+    if (!allowCancelledRecovery) throw new Error('重新建立後仍回傳 cancelled；停止自動重試，請人工核對。');
+    const deletion = await embeddedTicketPostGas({
+      action: 'delete_transit_handoff', requestId: canonicalId,
+      source: EMBEDDED_TICKET_SOURCE, sourceRecordId: String(request.sourceRecordId)
+    }, 30000);
+    if (deletion.deleted !== true && deletion.alreadyMissing !== true) throw new Error(deletion.message || '舊 cancelled 交接未能安全刪除。');
+    const verified = await embeddedTicketFindSourceRecord(request.sourceRecordId, 30000);
+    if (!embeddedTicketSourceLookupIsClear(verified)) throw new Error('舊 cancelled 交接刪除後，sourceRecordId 查詢未確認 not_found 且無交易／收據；不可建立新 requestId。');
+    const extraIds = [canonicalId, originalProvisionalId, ...(Array.isArray(request.provisionalRequestIds) ? request.provisionalRequestIds : [])];
+    await embeddedTicketCleanupLocalSourceQueue(request.sourceRecordId, extraIds, request);
+    const fresh = createEmbeddedTicketRequest({
+      sourceRecordId: request.sourceRecordId, amount: request.amount, memo: request.memo,
+      date: request.date, timeZone: request.timeZone
+    });
+    fresh.sourceApp = request.sourceApp || EMBEDDED_TICKET_SOURCE_APP;
+    fresh.ticketDate = request.ticketDate || embeddedTicketTaiwanDateString();
+    Object.assign(request, fresh);
+    embeddedTicketRequest = request;
+    enqueueEmbeddedTicketRequest(request);
+    embeddedTicketSetRecordCanonicalId(request.sourceRecordId, request.requestId, 'pending-select');
+    return embeddedTicketEnsureFormalHandoff(request, false);
+  }
+
+  if (outcome === 'pending') {
+    const provisionalIds = embeddedTicketAdoptCanonicalRequest(request, canonicalId, 'pending');
+    request.provisionalRequestIds = Array.from(new Set([...(request.provisionalRequestIds || []), ...provisionalIds, ...(originalProvisionalId && originalProvisionalId !== canonicalId ? [originalProvisionalId] : [])]));
+    embeddedTicketUpdateQueueRequest(canonicalId, { provisionalRequestIds: request.provisionalRequestIds });
+    await embeddedTicketEnsureCanonicalPersonalMirror(request, request.provisionalRequestIds, 'pending');
+    embeddedTicketRecordApiDiagnostic('create_transit_handoff', request, {
+      outcome, reusedExisting: response.reusedExisting === true,
+      message: String(response.message || '')
+    });
+    return { outcome, request, receipt: null, response };
+  }
+  if (outcome === 'completed') {
+    const provisionalIds = embeddedTicketAdoptCanonicalRequest(request, canonicalId, 'completed');
+    // completed 的正式 receipt 必須先交由呼叫端落地保存；不能因 Personal GAS 暫時不可用而丟失 receipt。
+    // provisional mirror 清理延後納入 completed-receipt outbox，避免同步失敗時覆蓋／重建不明狀態。
+    request.provisionalRequestIds = Array.from(new Set([...(request.provisionalRequestIds || []), ...provisionalIds, ...(originalProvisionalId && originalProvisionalId !== canonicalId ? [originalProvisionalId] : [])]));
+    embeddedTicketRecordApiDiagnostic('create_transit_handoff', request, {
+      outcome, message: String(response.message || ''),
+      mirrorSync: 'completed receipt 保存後再確保 canonical Personal GAS mirror'
+    });
+    return { outcome, request, receipt, response };
+  }
+  if (['processing','needs_review'].includes(outcome)) {
+    const provisionalIds = embeddedTicketAdoptCanonicalRequest(request, canonicalId, outcome);
+    request.provisionalRequestIds = Array.from(new Set([...(request.provisionalRequestIds || []), ...provisionalIds, ...(originalProvisionalId && originalProvisionalId !== canonicalId ? [originalProvisionalId] : [])]));
+    embeddedTicketUpdateQueueRequest(canonicalId, { provisionalRequestIds: request.provisionalRequestIds });
+    request.remoteMessage = String(response.message || '電子票證交接狀態尚待確認。');
+    await embeddedTicketEnsureCanonicalPersonalMirror(request, request.provisionalRequestIds, outcome);
+    embeddedTicketUpdateQueueRequest(canonicalId, {
+      status: 'needs-review', outcome,
+      needsReviewAt: new Date().toISOString(), needsReviewReason: request.remoteMessage
+    });
+    embeddedTicketRecordApiDiagnostic('create_transit_handoff', request, { outcome, message: request.remoteMessage });
+    return { outcome, request, receipt, response };
+  }
+  throw new Error('電子票證 create_transit_handoff 回傳未允許的狀態「' + (outcome || 'unknown') + '」；不可建立新 requestId。' + String(response.message || ''));
+}
+function embeddedTicketBalanceProblem(rawCard) {
+  if (!rawCard || !Object.prototype.hasOwnProperty.call(rawCard, 'balance')) return 'API 未提供 balance 欄位';
+  if (rawCard.balanceValid === false) return String(rawCard.balanceIssue || '電子票證雲端餘額無效');
+  if (rawCard.balance === null || rawCard.balance === undefined) return String(rawCard.balanceIssue || '電子票證雲端 balance 為 null');
+  if (typeof rawCard.balance === 'string' && !rawCard.balance.trim()) return '電子票證雲端 balance 是空字串';
+  if (!Number.isFinite(Number(rawCard.balance))) return '電子票證雲端 balance 不是有限數字';
+  return '';
+}
+function embeddedTicketNormalizeApiPreview(response, card, request) {
+  const raw = response && response.preview;
+  const required = ['cardId','cardName','balance','balanceBeforeDeduction','deductionAmount','balanceAfterDeduction',
+    'autoTopupRequired','estimatedAutoTopupAmount','estimatedBalanceAfterAutoTopup','balanceUpdatedAt','previewOnly'];
+  const missing = required.filter(key => !raw || raw[key] === undefined || raw[key] === null || (key === 'balanceUpdatedAt' && !String(raw[key] || '')));
+  if (!response || String(response.source || '') !== EMBEDDED_TICKET_SOURCE ||
+      String(response.requestId || '') !== String(request.requestId)) {
+    throw new Error('preview API 的 source 或 requestId 與 canonical requestId 不一致。');
+  }
+  if (missing.length) { const error = new Error('preview 缺少正式欄位：' + missing.join('、') + '。'); error.code = 'INVALID_RESPONSE'; error.missingFields = missing; throw error; }
+  const numericFields = ['balance','balanceBeforeDeduction','deductionAmount','balanceAfterDeduction','estimatedAutoTopupAmount','estimatedBalanceAfterAutoTopup'];
+  const numericValues = Object.fromEntries(numericFields.map(key => [key, Number(raw[key])]));
+  if (String(raw.cardId) !== String(card.cardId || card.id || '') ||
+      Number(raw.deductionAmount) !== Number(request.amount) || raw.previewOnly !== true ||
+      numericFields.some(key => !Number.isFinite(numericValues[key])) ||
+      numericValues.balance !== numericValues.balanceBeforeDeduction || numericValues.estimatedAutoTopupAmount < 0 ||
+      Math.abs(numericValues.balanceAfterDeduction - (numericValues.balance - numericValues.deductionAmount)) > 0.000001 ||
+      Math.abs(numericValues.estimatedBalanceAfterAutoTopup - (numericValues.balanceAfterDeduction + numericValues.estimatedAutoTopupAmount)) > 0.000001 ||
+      typeof raw.autoTopupRequired !== 'boolean' ||
+      raw.autoTopupRequired !== (numericValues.estimatedAutoTopupAmount > 0)) {
+    throw new Error('preview 的 cardId、deductionAmount、previewOnly 或數值欄位驗證失敗。');
+  }
+  return {
+    cardId: String(raw.cardId), cardName: String(raw.cardName || card.name || ''),
+    balance: numericValues.balance, amount: numericValues.deductionAmount,
+    afterDeduction: numericValues.balanceAfterDeduction,
+    autoTopupRequired: raw.autoTopupRequired,
+    autoTopup: numericValues.estimatedAutoTopupAmount,
+    afterAutoTopup: numericValues.estimatedBalanceAfterAutoTopup,
+    estimatedBalanceAfterAutoTopup: numericValues.estimatedBalanceAfterAutoTopup,
+    sufficient: numericValues.balanceAfterDeduction >= 0,
+    balanceUpdatedAt: String(raw.balanceUpdatedAt), previewOnly: true
+  };
+}
 async function embeddedTicketLoadFormalCardData(request, onProgress) {
   const base = { source: EMBEDDED_TICKET_SOURCE, requestId: String(request.requestId) };
-  const result = await embeddedTicketPostGas({ action: 'transit_get_card_balances', ...base }, 10000);
-  if (result.found !== true || !Array.isArray(result.cards)) throw new Error(result.message || '電子票證端尚無可用卡片餘額。');
-  const cards = result.cards.map(card => ({
-    id: String(card.cardId || ''), cardId: String(card.cardId || ''), name: String(card.name || '未命名卡片'),
-    type: String(card.type || ''), balance: card.balance == null ? null : Number(card.balance),
-    balanceUpdatedAt: String(card.balanceUpdatedAt || result.dataUpdatedAt || '')
-  })).filter(card => card.id);
-  const previews = Object.create(null);
-  const data = { cards, previews, dataUpdatedAt: result.dataUpdatedAt || '', modifiedAt: result.modifiedAt || '' };
+  embeddedTicketRecordApiDiagnostic('balances:start', request, { message: '正在讀取電子票證雲端餘額。' });
+  let result;
+  try {
+    result = await embeddedTicketPostGas({ action: 'transit_get_card_balances', ...base }, 30000);
+  } catch (error) {
+    embeddedTicketRecordApiDiagnostic('balances', request, { message: String(error && error.message || error) });
+    throw new Error('階段 balances 失敗（requestId=' + request.requestId + '）：' + (error.message || error));
+  }
+  if (result.found !== true) {
+    const message = String(result.message || '電子票證 API 回傳 found=false：雲端尚無可用餘額快照。');
+    embeddedTicketRecordApiDiagnostic('balances', request, { found: false, source: String(result.source || ''), responseRequestId: String(result.requestId || ''), cardsCount: Array.isArray(result.cards) ? result.cards.length : null, dataUpdatedAt: String(result.dataUpdatedAt || ''), message });
+    throw new Error('階段 balances：' + message);
+  }
+  if (String(result.source || '') !== EMBEDDED_TICKET_SOURCE || String(result.requestId || '') !== String(request.requestId)) {
+    const message = 'balances API 回傳的 source 或 requestId 與 canonical requestId 不一致。';
+    embeddedTicketRecordApiDiagnostic('balances', request, { found: true, message });
+    throw new Error('階段 balances：' + message);
+  }
+  if (!Array.isArray(result.cards)) {
+    const message = 'balances API 缺少 cards 陣列。';
+    embeddedTicketRecordApiDiagnostic('balances', request, { found: true, message });
+    throw new Error('階段 balances：' + message);
+  }
+  if (!result.cards.length) {
+    const message = String(result.message || '電子票證 API 回傳 cards=[]，目前沒有可供選擇的卡片。');
+    embeddedTicketRecordApiDiagnostic('balances', request, { found: true, cardsCount: 0, message });
+    throw new Error('階段 balances：' + message);
+  }
+  const cards = result.cards.map((rawCard, index) => {
+    const sourceCard = rawCard && typeof rawCard === 'object' ? rawCard : {};
+    const problem = embeddedTicketBalanceProblem(sourceCard);
+    const rawBalance = Object.prototype.hasOwnProperty.call(sourceCard, 'balance') ? sourceCard.balance : undefined;
+    const rawDiagnosticValue = Object.prototype.hasOwnProperty.call(sourceCard, 'balanceRawValue') ? sourceCard.balanceRawValue : rawBalance;
+    const balance = problem ? null : Number(rawBalance);
+    const id = sourceCard.cardId == null ? '' : String(sourceCard.cardId).trim();
+    return {
+      id, cardId: id, name: String(sourceCard.name || '未命名卡片 #' + (index + 1)),
+      type: String(sourceCard.type || ''), balance,
+      balanceRawValue: rawDiagnosticValue === undefined ? null : rawDiagnosticValue,
+      balanceRawType: String(sourceCard.balanceRawType || typeof rawBalance),
+      balanceIssue: String(sourceCard.balanceIssue || problem || ''),
+      balanceValid: !problem,
+      cardIdValid: !!id,
+      balanceUpdatedAt: String(sourceCard.balanceUpdatedAt || result.dataUpdatedAt || ''),
+      previewError: !id ? 'API 未提供 cardId，無法呼叫 preview。' : problem ? problem : ''
+    };
+  });
+  const data = {
+    cards, previews: Object.create(null), dataUpdatedAt: result.dataUpdatedAt || '',
+    modifiedAt: result.modifiedAt || '', found: true, source: result.source,
+    requestId: result.requestId, diagnostics: []
+  };
+  embeddedTicketRecordApiDiagnostic('balances', request, {
+    found: true, cardsCount: cards.length, dataUpdatedAt: String(result.dataUpdatedAt || ''),
+    message: String(result.message || '')
+  });
   if (typeof onProgress === 'function') onProgress(data, null);
   for (const card of cards) {
-    if (Number.isFinite(card.balance)) {
-      embeddedTicketPreviewLoading.add(String(card.id));
-      try {
-        const previewResult = await embeddedTicketPostGas({
-          action: 'transit_preview_ledger_deduction', ...base,
-          cardId: card.id, amount: Number(request.amount)
-        }, 12000);
-        previews[card.id] = embeddedTicketNormalizeApiPreview(previewResult.preview, card);
-      } catch (error) {
-        console.warn('卡片預估讀取失敗：', card.id, error);
-        previews[card.id] = null;
-      } finally {
-        embeddedTicketPreviewLoading.delete(String(card.id));
-      }
-    } else previews[card.id] = null;
+    if (!card.id || !card.balanceValid) {
+      const message = card.previewError || '卡片餘額無效，無法進行正式預估。';
+      data.diagnostics.push({ stage: 'preview', cardId: card.id, cardName: card.name, message, balanceRawValue: card.balanceRawValue, balanceRawType: card.balanceRawType, balanceUpdatedAt: card.balanceUpdatedAt });
+      embeddedTicketRecordApiDiagnostic('preview:skipped', request, {
+        cardId: card.id, cardName: card.name, balanceRawValue: card.balanceRawValue,
+        balanceRawType: card.balanceRawType, balanceUpdatedAt: card.balanceUpdatedAt, message
+      });
+      if (typeof onProgress === 'function') onProgress(data, card.id);
+      continue;
+    }
+    embeddedTicketPreviewLoading.add(String(card.id));
+    try {
+      const previewResult = await embeddedTicketPostGas({
+        action: 'transit_preview_ledger_deduction', ...base,
+        cardId: card.id, amount: Number(request.amount)
+      }, 30000);
+      const normalized = embeddedTicketNormalizeApiPreview(previewResult, card, request);
+      data.previews[card.id] = normalized;
+      card.previewError = '';
+      embeddedTicketRecordApiDiagnostic('preview', request, { cardId: card.id, cardName: card.name, message: '正式預估成功。', balanceRawValue: card.balanceRawValue, balanceRawType: card.balanceRawType, balanceUpdatedAt: card.balanceUpdatedAt });
+    } catch (error) {
+      data.previews[card.id] = null;
+      card.previewError = String(error && error.message || error);
+      data.diagnostics.push({ stage: 'preview', cardId: card.id, cardName: card.name, message: card.previewError, balanceRawValue: card.balanceRawValue, balanceRawType: card.balanceRawType, balanceUpdatedAt: card.balanceUpdatedAt });
+      embeddedTicketRecordApiDiagnostic('preview', request, {
+        cardId: card.id, cardName: card.name, balanceRawValue: card.balanceRawValue,
+        balanceRawType: card.balanceRawType, balanceUpdatedAt: card.balanceUpdatedAt,
+        message: card.previewError, missingFields: Array.isArray(error && error.missingFields) ? error.missingFields : []
+      });
+    } finally {
+      embeddedTicketPreviewLoading.delete(String(card.id));
+    }
     if (typeof onProgress === 'function') onProgress(data, card.id);
   }
   return data;
+}
+async function embeddedTicketRefreshFormalBalances() {
+  const request = embeddedTicketRequest;
+  if (!request || !request.requestId) return;
+  const button = document.getElementById('etp-refresh-balances');
+  if (button) button.disabled = true;
+  embeddedTicketCardPreviews = Object.create(null);
+  embeddedTicketSelectedCardId = null;
+  embeddedTicketSnapshot = { ...(embeddedTicketSnapshot || {}), cards: [], transactions: (embeddedTicketSnapshot || {}).transactions || [] };
+  embeddedTicketRenderCards();
+  embeddedTicketSetLoading('正在以 canonical requestId 重新取得電子票證雲端餘額及正式預估……');
+  try {
+    const data = await embeddedTicketLoadFormalCardData(request, (progress, cardId) => {
+      embeddedTicketSnapshot = { ...(embeddedTicketSnapshot || {}), cards: progress.cards, transactions: (embeddedTicketSnapshot || {}).transactions || [], lastBackupTime: progress.dataUpdatedAt };
+      embeddedTicketCardPreviews = progress.previews;
+      embeddedTicketRenderCards();
+      document.getElementById('etp-load-message').textContent = cardId
+        ? '卡片 ' + cardId + ' 已完成最新預估。'
+        : '已重新取得正式卡片清單，正在逐卡取得預估。';
+    });
+    embeddedTicketSnapshot = { ...(embeddedTicketSnapshot || {}), cards: data.cards, transactions: (embeddedTicketSnapshot || {}).transactions || [], lastBackupTime: data.dataUpdatedAt };
+    embeddedTicketCardPreviews = data.previews;
+    embeddedTicketRenderCards();
+    document.getElementById('etp-load-message').textContent = '已重新取得最新雲端餘額；請檢查各卡正式預估。';
+  } catch (error) {
+    embeddedTicketSetLoading((error.message || error) + '沒有執行扣款。');
+    embeddedTicketRecordApiDiagnostic('balances:retry', request, { message: String(error.message || error) });
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+async function embeddedTicketRetryCardPreview(cardId) {
+  const request = embeddedTicketRequest;
+  if (!request || !request.requestId) return;
+  const card = ((embeddedTicketSnapshot && embeddedTicketSnapshot.cards) || []).find(item => String(item.id) === String(cardId));
+  if (!card || !card.balanceValid || !card.id) {
+    embeddedTicketShowNotice('此卡沒有有效的電子票證雲端餘額或 cardId，請先重新取得卡片資料。'); return;
+  }
+  embeddedTicketPreviewLoading.add(String(card.id));
+  embeddedTicketRenderCards();
+  try {
+    const response = await embeddedTicketPostGas({
+      action: 'transit_preview_ledger_deduction', source: EMBEDDED_TICKET_SOURCE,
+      requestId: String(request.requestId), cardId: String(card.id), amount: Number(request.amount)
+    }, 30000);
+    const preview = embeddedTicketNormalizeApiPreview(response, card, request);
+    embeddedTicketCardPreviews[String(card.id)] = preview;
+    card.previewError = '';
+    await embeddedTicketSaveFormalPreview(request, preview);
+    document.getElementById('etp-load-message').textContent = '已重新取得此卡正式預估。';
+    embeddedTicketRecordApiDiagnostic('preview:retry', request, { cardId: card.id, cardName: card.name, message: '單卡重新預估成功。' });
+  } catch (error) {
+    card.previewError = String(error && error.message || error);
+    embeddedTicketRecordApiDiagnostic('preview:retry', request, { cardId: card.id, cardName: card.name, balanceRawValue: card.balanceRawValue, balanceRawType: card.balanceRawType, balanceUpdatedAt: card.balanceUpdatedAt, message: card.previewError, missingFields: Array.isArray(error && error.missingFields) ? error.missingFields : [] });
+    document.getElementById('etp-load-message').textContent = '此卡預估失敗：' + card.previewError + '。請再點選此卡重試。';
+  } finally {
+    embeddedTicketPreviewLoading.delete(String(card.id));
+    embeddedTicketRenderCards();
+  }
 }
 
 async function embeddedTicketSaveFormalPreview(request, preview) {
@@ -3755,22 +4468,137 @@ async function embeddedTicketMarkFormalReview(request, outcome, message, receipt
   embeddedTicketSetLoading(patch.needsReviewReason + '請勿再次扣款。');
 }
 
-async function embeddedTicketSaveFormalReceipt(request, receipt, responseData) {
-  const required = ['transactionId','actualDeductedAmount','balanceBeforeDeduction','balanceAfterDeduction','actualAutoTopupAmount','autoTopupTransactionId','balanceBeforeAutoTopup','balanceAfterAutoTopup','finalBalance','balanceUpdatedAt','executedAt'];
-  const numericReceiptFields = ['actualDeductedAmount','balanceBeforeDeduction','balanceAfterDeduction','actualAutoTopupAmount','balanceBeforeAutoTopup','balanceAfterAutoTopup','finalBalance'];
-  if (!receipt || required.some(key => receipt[key] === undefined || receipt[key] === null) ||
-      numericReceiptFields.some(key => !Number.isFinite(Number(receipt[key]))) ||
-      String(receipt.requestId || '') !== String(request.requestId) ||
-      String(receipt.source || '') !== EMBEDDED_TICKET_SOURCE ||
-      String(receipt.cardId || '') !== String(embeddedTicketSelectedCardId) ||
-      !String(receipt.transactionId || '') || Number(receipt.actualDeductedAmount) !== Number(request.amount)) {
-    throw new Error('電子票證成功回應缺少完整實際交易收據；已停止後續操作，請人工核對。');
-  }
-  // 只採用電子票證 GAS 回傳的實際資料；不從預估欄位推導或補造交易結果。
-  const savedReceipt = {
+function embeddedTicketReceiptMirrorOutboxKey() {
+  return 'embedded_ticket_completed_receipt_mirror_outbox_v1_' + String(EMBEDDED_TICKET_SOURCE || 'ledger').replace(/[^a-z0-9_-]/gi, '_');
+}
+function embeddedTicketReadReceiptMirrorOutbox() {
+  try {
+    const value = JSON.parse(localStorage.getItem(embeddedTicketReceiptMirrorOutboxKey()) || '[]');
+    return Array.isArray(value) ? value : [];
+  } catch (error) { return []; }
+}
+function embeddedTicketWriteReceiptMirrorOutbox(items) {
+  localStorage.setItem(embeddedTicketReceiptMirrorOutboxKey(), JSON.stringify(items));
+}
+function embeddedTicketQueueCompletedReceiptMirror(request, receipt, lastError = '') {
+  if (!request || !request.requestId || !request.sourceRecordId || !receipt) throw new Error('正式收據鏡像待辦資料不完整。');
+  const item = {
     requestId: String(request.requestId), source: EMBEDDED_TICKET_SOURCE,
+    sourceRecordId: String(request.sourceRecordId),
+    request: { ...embeddedTicketHandoffPayload(request), sourceApp: String(request.sourceApp || EMBEDDED_TICKET_SOURCE_APP) },
+    provisionalRequestIds: Array.isArray(request.provisionalRequestIds) ? request.provisionalRequestIds.map(String) : [],
+    receipt: JSON.parse(JSON.stringify(receipt)),
+    queuedAt: new Date().toISOString(), attemptCount: 0, lastError: String(lastError || '')
+  };
+  const items = embeddedTicketReadReceiptMirrorOutbox();
+  const next = items.filter(x => String(x && x.requestId || '') !== item.requestId);
+  next.push(item);
+  embeddedTicketWriteReceiptMirrorOutbox(next);
+  if (!embeddedTicketReadReceiptMirrorOutbox().some(x => String(x.requestId) === item.requestId && String(x.sourceRecordId) === item.sourceRecordId)) {
+    throw new Error('正式收據鏡像待辦未能保存。');
+  }
+  return item;
+}
+function embeddedTicketRemoveCompletedReceiptMirror(requestId) {
+  embeddedTicketWriteReceiptMirrorOutbox(embeddedTicketReadReceiptMirrorOutbox().filter(x => String(x && x.requestId || '') !== String(requestId || '')));
+}
+function embeddedTicketClearReceiptMirrorRetry(resetAttempt = false) {
+  if (embeddedTicketReceiptMirrorRetryTimer) clearTimeout(embeddedTicketReceiptMirrorRetryTimer);
+  embeddedTicketReceiptMirrorRetryTimer = null;
+  if (resetAttempt) embeddedTicketReceiptMirrorRetryAttempt = 0;
+}
+function embeddedTicketScheduleReceiptMirrorRetry(resetAttempt = false) {
+  if (resetAttempt) embeddedTicketClearReceiptMirrorRetry(true);
+  if (embeddedTicketReceiptMirrorRetryTimer || !embeddedTicketReadReceiptMirrorOutbox().length) return;
+  const delays = Array.isArray(EMBEDDED_TICKET_RETRY_DELAYS) ? EMBEDDED_TICKET_RETRY_DELAYS : [5000,10000,20000,40000,80000,120000];
+  const delay = delays[Math.min(embeddedTicketReceiptMirrorRetryAttempt, delays.length - 1)];
+  embeddedTicketReceiptMirrorRetryAttempt++;
+  embeddedTicketReceiptMirrorRetryTimer = setTimeout(() => {
+    embeddedTicketReceiptMirrorRetryTimer = null;
+    if (navigator.onLine) embeddedTicketFlushCompletedReceiptMirrors();
+    else embeddedTicketScheduleReceiptMirrorRetry();
+  }, delay);
+}
+async function embeddedTicketFlushCompletedReceiptMirrors() {
+  if (embeddedTicketReceiptMirrorFlushPromise) return embeddedTicketReceiptMirrorFlushPromise;
+  if (!navigator.onLine) return false;
+  const run = (async () => {
+    let allDone = true;
+    for (const item of embeddedTicketReadReceiptMirrorOutbox()) {
+      if (!item || !item.requestId || !item.sourceRecordId || !item.receipt) {
+        allDone = false;
+        continue;
+      }
+      try {
+        if (String(item.source || '') !== EMBEDDED_TICKET_SOURCE || String(item.receipt.requestId || '') !== String(item.requestId) ||
+            String(item.receipt.source || '') !== EMBEDDED_TICKET_SOURCE || String(item.receipt.sourceRecordId || '') !== String(item.sourceRecordId)) {
+          throw new Error('正式收據鏡像待辦的 source／sourceRecordId／requestId 不一致；停止自動同步。');
+        }
+        const expected = { ...(item.request || {}), requestId: String(item.requestId), source: EMBEDDED_TICKET_SOURCE, sourceRecordId: String(item.sourceRecordId) };
+        embeddedTicketValidateFormalReceipt(item.receipt, expected, item.requestId);
+        for (const provisionalId of Array.from(new Set(item.provisionalRequestIds || [])).map(String).filter(id => id && id !== String(item.requestId))) {
+          await embeddedTicketCancelPersonalMirrorIfExists(provisionalId, expected);
+        }
+        let canonicalMirror = null;
+        try {
+          canonicalMirror = await embeddedTicketPostPersonalGas({ action: 'get_transit_handoff', requestId: String(item.requestId) }, 30000);
+        } catch (lookupError) {
+          if (!/找不到這筆電子票證扣款交接資料/.test(String(lookupError && lookupError.message || lookupError))) throw lookupError;
+        }
+        if (!canonicalMirror || !canonicalMirror.data) {
+          const created = await embeddedTicketPostPersonalGas({ action: 'create_transit_handoff', request: embeddedTicketHandoffPayload(expected) }, 30000);
+          embeddedTicketAssertHandoffEcho(created && created.data, expected, item.requestId, '正式收據 canonical Personal GAS 鏡像建立回應');
+          if (String(created.data.status || '') !== 'pending') throw new Error('建立正式收據 canonical 鏡像後狀態不是 pending。');
+          canonicalMirror = created;
+        } else {
+          embeddedTicketAssertHandoffEcho(canonicalMirror.data, expected, item.requestId, '正式收據 canonical Personal GAS 鏡像');
+          if (String(canonicalMirror.data.status || '') === 'completed') {
+            if (String(canonicalMirror.data.transactionId || '') !== String(item.receipt.transactionId)) throw new Error('Personal GAS 已保存不同交易 ID；停止自動覆寫。');
+            embeddedTicketRemoveCompletedReceiptMirror(item.requestId);
+            embeddedTicketUpdateQueueRequest(item.requestId, { mirrorSyncPending: false, mirrorSyncedAt: new Date().toISOString() });
+            continue;
+          }
+          if (String(canonicalMirror.data.status || '') === 'cancelled') throw new Error('canonical Personal GAS 鏡像已 cancelled，不能自動恢復為 completed。');
+        }
+        const result = await embeddedTicketPostPersonalGas({
+          action: 'record_transit_deduction_result', source: EMBEDDED_TICKET_SOURCE,
+          requestId: String(item.requestId), receipt: item.receipt
+        }, 30000);
+        if (!result || result.status !== 'success') throw new Error('個人 GAS 未明確確認正式收據鏡像已保存。');
+        embeddedTicketRemoveCompletedReceiptMirror(item.requestId);
+        embeddedTicketUpdateQueueRequest(item.requestId, { mirrorSyncPending: false, mirrorSyncedAt: new Date().toISOString() });
+      } catch (error) {
+        allDone = false;
+        const latest = embeddedTicketReadReceiptMirrorOutbox();
+        embeddedTicketWriteReceiptMirrorOutbox(latest.map(x => String(x.requestId) === String(item.requestId)
+          ? { ...x, attemptCount: Number(x.attemptCount || 0) + 1, lastError: String(error && error.message || error).slice(0, 500) }
+          : x));
+        embeddedTicketUpdateQueueRequest(item.requestId, { mirrorSyncPending: true, mirrorSyncError: String(error && error.message || error) });
+      }
+    }
+    const completed = allDone && embeddedTicketReadReceiptMirrorOutbox().length === 0;
+    if (completed) embeddedTicketClearReceiptMirrorRetry(true);
+    else embeddedTicketScheduleReceiptMirrorRetry();
+    return completed;
+  })();
+  embeddedTicketReceiptMirrorFlushPromise = run;
+  try { return await run; }
+  finally { if (embeddedTicketReceiptMirrorFlushPromise === run) embeddedTicketReceiptMirrorFlushPromise = null; }
+}
+
+async function embeddedTicketSaveFormalReceipt(request, receipt, responseData) {
+  embeddedTicketValidateFormalReceipt(receipt, request, request.requestId);
+  if (embeddedTicketSelectedCardId != null && String(receipt.cardId || '') !== String(embeddedTicketSelectedCardId)) {
+    throw new Error('正式 receipt 的 cardId 與本次選取卡片不一致；已停止保存。');
+  }
+  embeddedTicketLastReceiptMirrorSyncError = '';
+  // 保留電子票證 GAS 回傳的完整原始 receipt，再明確正規化必要欄位；不捨棄 sourceRecordId、日期、備註或新版本欄位。
+  const savedReceipt = JSON.parse(JSON.stringify(receipt));
+  Object.assign(savedReceipt, {
+    requestId: String(request.requestId), source: EMBEDDED_TICKET_SOURCE,
+    sourceRecordId: String(request.sourceRecordId),
     transactionId: String(receipt.transactionId), actualDeductedAmount: Number(receipt.actualDeductedAmount),
-    cardId: String(receipt.cardId || embeddedTicketSelectedCardId),
+    cardId: String(receipt.cardId), cardName: String(receipt.cardName),
     balanceBeforeDeduction: Number(receipt.balanceBeforeDeduction),
     balanceAfterDeduction: Number(receipt.balanceAfterDeduction),
     actualAutoTopupAmount: Number(receipt.actualAutoTopupAmount),
@@ -3778,8 +4606,10 @@ async function embeddedTicketSaveFormalReceipt(request, receipt, responseData) {
     balanceBeforeAutoTopup: Number(receipt.balanceBeforeAutoTopup),
     balanceAfterAutoTopup: Number(receipt.balanceAfterAutoTopup),
     finalBalance: Number(receipt.finalBalance),
-    balanceUpdatedAt: String(receipt.balanceUpdatedAt), executedAt: String(receipt.executedAt)
-  };
+    balanceUpdatedAt: String(receipt.balanceUpdatedAt),
+    completedDate: String(receipt.completedDate), memo: String(receipt.memo),
+    executedAt: String(receipt.executedAt)
+  });
   if (responseData && Array.isArray(responseData.cards) && Array.isArray(responseData.transactions)) {
     const local = embeddedTicketReadSnapshot();
     const merged = embeddedTicketPreserveLocalPreferences(responseData, local);
@@ -3789,29 +4619,61 @@ async function embeddedTicketSaveFormalReceipt(request, receipt, responseData) {
     localStorage.setItem(EMBEDDED_TICKET_MODE_CACHE_KEY, 'true');
     localStorage.setItem(EMBEDDED_TICKET_META_KEY, JSON.stringify({ lastCloudSyncAt: savedReceipt.balanceUpdatedAt }));
   }
+
+  // 電子票證端已完成時，先把完整 receipt 寫回原始帳目；這一步不依賴任何遠端 API。
+  // 即使後續 Personal GAS 鏡像同步逾時，原始支出仍維持 completed，不會被重新開放付款。
+  const sourceRecord = Array.isArray(db) ? db.find(row => String(row.id) === String(request.sourceRecordId)) : null;
+  if (sourceRecord) {
+    sourceRecord.transitRequestId = String(request.requestId);
+    sourceRecord.transitPaymentStatus = 'completed';
+    sourceRecord.transitTransactionId = savedReceipt.transactionId;
+    sourceRecord.transitDeductionReceipt = savedReceipt;
+    saveDB();
+    if (typeof renderHome === 'function') renderHome();
+    if (typeof syncToGAS === 'function') {
+      try { syncToGAS(false); }
+      catch (syncError) { console.warn('正式收據已保存於本機；來源帳目一般同步待補送：', syncError); }
+    }
+  }
   embeddedTicketUpdateQueueRequest(request.requestId, {
     status: 'completed-api', transactionId: savedReceipt.transactionId,
-    cardId: savedReceipt.cardId, actualDeductedAmount: savedReceipt.actualDeductedAmount,
+    cardId: savedReceipt.cardId, cardName: savedReceipt.cardName,
+    actualDeductedAmount: savedReceipt.actualDeductedAmount,
     actualAutoTopupAmount: savedReceipt.actualAutoTopupAmount, finalBalance: savedReceipt.finalBalance,
-    receipt: savedReceipt, completedAt: savedReceipt.executedAt
+    receipt: savedReceipt, completedAt: savedReceipt.executedAt, mirrorSyncPending: true
   });
-  await embeddedTicketPostPersonalGas({
-    action: 'record_transit_deduction_result', source: EMBEDDED_TICKET_SOURCE,
-    requestId: String(request.requestId), receipt: savedReceipt
-  }, 10000);
-  embeddedTicketMarkSourceRecordStatus(request, 'completed', savedReceipt.transactionId);
   try {
-    const sourceRecord = Array.isArray(db) ? db.find(row => String(row.id) === String(request.sourceRecordId)) : null;
-    if (sourceRecord) {
-      sourceRecord.transitDeductionReceipt = savedReceipt;
-      sourceRecord.transitPaymentStatus = 'completed';
-      sourceRecord.transitTransactionId = savedReceipt.transactionId;
-      saveDB();
-      if (typeof syncToGAS === 'function') syncToGAS(false);
+    embeddedTicketQueueCompletedReceiptMirror(request, savedReceipt);
+  } catch (outboxError) {
+    embeddedTicketLastReceiptMirrorSyncError = '本機正式收據已保存，但鏡像待辦寫入失敗：' + String(outboxError && outboxError.message || outboxError);
+    embeddedTicketRecordApiDiagnostic('receipt:mirror-outbox-error', request, { outcome: 'completed', message: embeddedTicketLastReceiptMirrorSyncError });
+    console.error(embeddedTicketLastReceiptMirrorSyncError);
+    return savedReceipt;
+  }
+  embeddedTicketRecordApiDiagnostic('receipt:local-saved', request, {
+    outcome: 'completed', cardId: savedReceipt.cardId,
+    transactionId: savedReceipt.transactionId, actualDeductedAmount: savedReceipt.actualDeductedAmount,
+    message: '完整正式 receipt 已先保存於本機原始帳目及鏡像 outbox。'
+  });
+  try {
+    await embeddedTicketFlushCompletedReceiptMirrors();
+    const stillPending = embeddedTicketReadReceiptMirrorOutbox().find(x => String(x.requestId) === String(request.requestId));
+    if (stillPending) {
+      embeddedTicketLastReceiptMirrorSyncError = String(stillPending.lastError || '個人 GAS 鏡像同步仍待重試。');
+      embeddedTicketUpdateQueueRequest(request.requestId, { mirrorSyncPending: true, mirrorSyncError: embeddedTicketLastReceiptMirrorSyncError });
+      embeddedTicketRecordApiDiagnostic('receipt:mirror-pending', request, { outcome: 'completed', message: embeddedTicketLastReceiptMirrorSyncError });
+    } else {
+      embeddedTicketLastReceiptMirrorSyncError = '';
+      embeddedTicketUpdateQueueRequest(request.requestId, { mirrorSyncPending: false, mirrorSyncedAt: new Date().toISOString(), mirrorSyncError: '' });
     }
-  } catch (syncError) { console.warn('正式收據已保存於個人 GAS；來源帳目狀態將於下次同步補送：', syncError); }
+  } catch (mirrorError) {
+    embeddedTicketLastReceiptMirrorSyncError = String(mirrorError && mirrorError.message || mirrorError);
+    embeddedTicketScheduleReceiptMirrorRetry();
+    console.warn('正式收據及完成狀態已先保存；個人 GAS 鏡像同步待背景重試：', mirrorError);
+  }
   return savedReceipt;
 }
+
 async function embeddedTicketIsAdvancedEnabled() {
   if (localStorage.getItem(EMBEDDED_TICKET_MODE_KEY) === '1') {
     localStorage.setItem(EMBEDDED_TICKET_MODE_CACHE_KEY, 'true');
@@ -4387,6 +5249,7 @@ function embeddedTicketEnsureModal() {
         <span class="etp-card-picker-summary" id="etp-card-picker-summary">選擇扣款卡片</span>
         <span class="etp-card-picker-icon" id="etp-card-picker-icon">收合 ▲</span>
       </button>
+      <div style="display:flex;gap:8px;margin-top:8px;"><button type="button" id="etp-refresh-balances" style="flex:1;border:1px solid #cbd5e1;border-radius:9px;padding:9px;background:#f8fafc;color:#334155;font-weight:750;">重新取得餘額／預估</button><button type="button" id="etp-copy-diagnostics" style="flex:1;border:1px solid #cbd5e1;border-radius:9px;padding:9px;background:#f8fafc;color:#334155;font-weight:750;">複製診斷資料</button></div>
       <div class="etp-card-list" id="etp-card-list"></div>
     </div>
     <label class="etp-label" for="etp-date">電子票證扣款日期</label>
@@ -4416,6 +5279,8 @@ function embeddedTicketEnsureModal() {
     embeddedTicketCardPickerExpanded = !embeddedTicketCardPickerExpanded;
     embeddedTicketApplyCardPickerState();
   });
+  root.querySelector('#etp-refresh-balances').addEventListener('click', embeddedTicketRefreshFormalBalances);
+  root.querySelector('#etp-copy-diagnostics').addEventListener('click', embeddedTicketCopyDiagnostics);
   root.querySelector('#etp-cancel').addEventListener('click', embeddedTicketCancelCurrent);
   root.querySelector('#etp-cancel-request').addEventListener('click', embeddedTicketCancelPendingRequest);
   root.querySelector('#etp-confirm').addEventListener('click', embeddedTicketConfirmCurrent);
@@ -4713,6 +5578,7 @@ async function openEmbeddedTicketPayment(request, addToQueue = true) {
   embeddedTicketSelectedCardId = null;
   embeddedTicketCardPickerExpanded = true;
   embeddedTicketCardPreviews = Object.create(null);
+  embeddedTicketResetApiDiagnostics(request);
   const savedTicketDate = String(request.ticketDate || '');
   const initialTicketDate = /^\d{4}-\d{2}-\d{2}$/.test(savedTicketDate) ? savedTicketDate : embeddedTicketTaiwanDateString();
   request.ticketDate = initialTicketDate;
@@ -4723,54 +5589,97 @@ async function openEmbeddedTicketPayment(request, addToQueue = true) {
   document.getElementById('etp-memo-summary').textContent = request.memo || '（沒有項目說明）';
   document.getElementById('etp-memo').value = request.memo || '';
   document.getElementById('etp-date').value = initialTicketDate;
-  document.getElementById('etp-sub').textContent = `來源：${request.sourceApp}｜帳目日期：${request.date}\n帳目已先保存在個人雲帳本；電子票證預估只讀取雲端資料。`;
-
-  embeddedTicketSnapshot = embeddedTicketReadSnapshot();
+  document.getElementById('etp-sub').textContent = `來源：${request.sourceApp || EMBEDDED_TICKET_SOURCE_APP}｜帳目日期：${request.date}\n帳目已先保存在個人雲帳本；電子票證預估只讀取雲端資料。`;
+  embeddedTicketSnapshot = null;
   if (!navigator.onLine) {
     embeddedTicketSetLoading('目前離線。原始支出及待處理交接已保留；正式預估必須連線電子票證管家，恢復網路後請從「待選卡扣款」繼續。');
-    document.getElementById('etp-stale-note').textContent = '離線狀態不會以本機公式代替電子票證正式預估，也不會執行扣款。';
+    document.getElementById('etp-stale-note').textContent = '目前沒有顯示本機快取卡片；恢復連線後請重新取得正式雲端餘額。';
     return;
   }
-  embeddedTicketSetLoading('正在建立／核對交接，並向電子票證管家讀取最新卡片餘額及正式預估……');
+  embeddedTicketSetLoading('正在核對原始支出及 canonical requestId，並讀取正式卡片餘額……');
   try {
     const modeAllowed = await embeddedTicketIsAdvancedEnabled();
     if (!modeAllowed) throw new Error('電子票證管家目前不是已驗證的進階模式，尚未執行扣款。請先在線上開啟電子票證管家並完成進階模式驗證。');
-    await embeddedTicketEnsureFormalHandoff(request);
-    // 若這筆 requestId 曾經送出正式扣款，先查原收據；絕不以重新開啟畫面觸發第二次扣款。
-    const priorResult = await embeddedTicketPostGas({
-      action: 'transit_get_ledger_deduction_result', source: EMBEDDED_TICKET_SOURCE,
-      requestId: String(request.requestId)
-    }, 10000);
+
+    const handoff = await embeddedTicketEnsureFormalHandoff(request);
+    request = handoff.request;
+    embeddedTicketRequest = request;
+    if (handoff.outcome === 'completed') {
+      try {
+        await embeddedTicketSaveFormalReceipt(request, handoff.receipt, handoff.response && handoff.response.data);
+        embeddedTicketCloseModal();
+        embeddedTicketShowNotice('已查得這筆原始支出的正式扣款收據；已保存 canonical requestId，沒有開啟選卡或再次扣款。' + (embeddedTicketLastReceiptMirrorSyncError ? '個人 GAS 鏡像同步待補，系統會背景重試。' : ''));
+      } catch (receiptError) {
+        await embeddedTicketMarkFormalReview(request, 'completed_receipt_sync_pending', '電子票證端已回傳完整正式收據，但個人帳本保存未完成。不可再次扣款。' + (receiptError.message || ''), handoff.receipt);
+      }
+      return;
+    }
+    if (['processing','needs_review','duplicate_conflict'].includes(handoff.outcome)) {
+      const message = String(handoff.response && handoff.response.message || '原始支出的電子票證交接狀態需要人工核對。');
+      await embeddedTicketMarkFormalReview(request, handoff.outcome, message);
+      return;
+    }
+    if (handoff.outcome !== 'pending') throw new Error('電子票證交接狀態不是可選卡的 pending：' + String(handoff.outcome || 'unknown'));
+
+    // 只有 create 已確認 canonical pending 後才查正式結果；絕不對 cancelled 狀態呼叫此 API。
+    let priorResult;
+    try {
+      priorResult = await embeddedTicketPostGas({
+        action: 'transit_get_ledger_deduction_result', source: EMBEDDED_TICKET_SOURCE,
+        requestId: String(request.requestId)
+      }, 30000);
+    } catch (error) {
+      embeddedTicketUpdateQueueRequest(request.requestId, { status: 'needs-review', outcome: 'lookup_error', needsReviewAt: new Date().toISOString(), needsReviewReason: String(error.message || error) });
+      embeddedTicketMarkSourceRecordStatus(request, 'needs-review', '');
+      throw new Error('階段 deduction-result 查詢暫時失敗；已保留 canonical requestId，沒有執行扣款。' + (error.message || error));
+    }
     if (priorResult.outcome === 'completed' && priorResult.receipt) {
-      await embeddedTicketSaveFormalReceipt(request, priorResult.receipt, priorResult.data);
-      embeddedTicketCloseModal();
-      embeddedTicketShowNotice('已查得這筆 requestId 的正式扣款收據；沒有再次扣款。');
+      try {
+        embeddedTicketValidateFormalReceipt(priorResult.receipt, request, request.requestId);
+        await embeddedTicketSaveFormalReceipt(request, priorResult.receipt, priorResult.data);
+        embeddedTicketCloseModal();
+        embeddedTicketShowNotice('已查得這筆 canonical requestId 的正式扣款收據；沒有再次扣款。' + (embeddedTicketLastReceiptMirrorSyncError ? '個人 GAS 鏡像同步待補，系統會背景重試。' : ''));
+      } catch (receiptError) {
+        await embeddedTicketMarkFormalReview(request, 'completed_receipt_sync_pending', '已查得 completed，但 receipt 驗證或保存未完成。不可再次扣款。' + (receiptError.message || ''), priorResult.receipt);
+      }
       return;
     }
-    if (priorResult.outcome === 'unknown' || priorResult.outcome === 'needs_review' ||
-        (priorResult.requestStatus && priorResult.requestStatus !== 'pending')) {
-      await embeddedTicketMarkFormalReview(request, priorResult.outcome || 'unknown', priorResult.message || '原扣款請求狀態尚未確認；不可重新扣款。');
+    if (priorResult.requestStatus && String(priorResult.requestStatus) !== 'pending') {
+      const resultOutcome = String(priorResult.outcome || priorResult.requestStatus || 'unknown');
+      await embeddedTicketMarkFormalReview(request, resultOutcome, priorResult.message || '原扣款交接已不再是 pending；已停止選卡與執行。');
       return;
     }
+    if (!['not_found','pending'].includes(String(priorResult.outcome || ''))) {
+      await embeddedTicketMarkFormalReview(request, priorResult.outcome || 'unknown', priorResult.message || '正式結果 API 回傳無法辨識的狀態。');
+      return;
+    }
+
     const data = await embeddedTicketLoadFormalCardData(request, (progress, cardId) => {
       embeddedTicketSnapshot = {
-        ...(embeddedTicketReadSnapshot() || {}),
-        cards: progress.cards.map(card => ({ id: card.id, name: card.name, type: card.type, balance: card.balance, balanceUpdatedAt: card.balanceUpdatedAt })),
-        transactions: (embeddedTicketReadSnapshot() || {}).transactions || [],
+        ...(embeddedTicketSnapshot || embeddedTicketReadSnapshot() || {}),
+        cards: progress.cards,
+        transactions: (embeddedTicketSnapshot || {}).transactions || [],
         lastBackupTime: progress.dataUpdatedAt
       };
       embeddedTicketCardPreviews = progress.previews;
-      document.getElementById('etp-stale-note').textContent = `卡片餘額及預估由電子票證管家正式 API 提供；資料更新時間：${embeddedTicketFormatUpdatedAt(progress.dataUpdatedAt)}。預估不會執行扣款或儲值。`;
+      document.getElementById('etp-stale-note').textContent = `卡片餘額及預估由電子票證管家正式 API 提供；資料更新時間：${embeddedTicketFormatUpdatedAt(progress.dataUpdatedAt)}。本畫面沒有使用本機快取餘額作為正式資料。`;
       document.getElementById('etp-load-message').textContent = cardId
         ? `已更新卡片「${(progress.cards.find(c => c.id === cardId) || {}).name || cardId}」的正式預估。`
-        : '已先顯示卡片清單；各卡正式預估正在背景載入。預估完成前不可確認扣款。';
+        : '已先顯示正式 API 卡片清單；各卡預估正在逐張載入。預估完成前不可確認扣款。';
       embeddedTicketRenderCards();
     });
+    embeddedTicketSnapshot = { ...(embeddedTicketSnapshot || {}), cards: data.cards, transactions: (embeddedTicketSnapshot || {}).transactions || [], lastBackupTime: data.dataUpdatedAt };
     embeddedTicketCardPreviews = data.previews;
     embeddedTicketRenderCards();
+    if (data.cards.some(card => card.previewError)) {
+      document.getElementById('etp-load-message').textContent = '部分卡片尚無法預估；各卡原因已顯示。請重新取得餘額或點選失敗卡片重試。';
+    } else {
+      document.getElementById('etp-load-message').textContent = '已取得正式卡片餘額及預估；請選擇卡片。';
+    }
   } catch (error) {
     embeddedTicketSetLoading((error && error.message ? error.message : '無法取得電子票證正式預估。') + '帳目仍已保存在個人雲帳本；沒有執行扣款。');
-    document.getElementById('etp-stale-note').textContent = '正式預估尚未取得，不使用本機計算結果代替。';
+    document.getElementById('etp-stale-note').textContent = '正式預估尚未取得，不使用本機計算結果代替。請查看／複製診斷資料。';
+    embeddedTicketRecordApiDiagnostic('open', request, { message: String(error && error.message || error) });
   }
 }
 
@@ -4804,7 +5713,7 @@ function embeddedTicketApplyCardPickerState() {
   toggle.disabled = !cards.length;
   const preview = selected ? embeddedTicketGetCardPreview(selected) : null;
   summary.textContent = selected
-    ? `已選卡片：${selected.name || '未命名卡片'}｜預估最終餘額 $${Number(preview ? preview.afterAutoTopup : selected.balance || 0).toLocaleString()}`
+    ? `已選卡片：${selected.name || '未命名卡片'}｜${preview ? '預估最終餘額 $' + Number(preview.afterAutoTopup).toLocaleString() : '正式預估尚未取得'}`
     : '請選擇扣款卡片';
   icon.textContent = embeddedTicketCardPickerExpanded ? '收合 ▲' : '更換 ▼';
 }
@@ -4823,17 +5732,16 @@ function embeddedTicketRenderCards() {
     const button = document.createElement('button');
     button.type = 'button'; button.className = 'etp-card' + (String(embeddedTicketSelectedCardId) === String(card.id) ? ' is-selected' : '');
     const preview = embeddedTicketGetCardPreview(card);
-    button.disabled = card.balance == null || !Number.isFinite(Number(card.balance));
+    button.disabled = !card.cardIdValid || !card.balanceValid;
     const top = document.createElement('div'); top.className = 'etp-card-top';
     const left = document.createElement('div');
     const name = document.createElement('div'); name.className = 'etp-card-name'; name.textContent = card.name || '未命名卡片';
-    const meta = document.createElement('div'); meta.className = 'etp-card-meta'; meta.textContent = card.type || '電子票證';
+    const meta = document.createElement('div'); meta.className = 'etp-card-meta'; meta.textContent = (card.type || '電子票證') + (!card.cardIdValid ? '｜缺少 cardId' : '');
     left.append(name, meta);
-    const balance = document.createElement('div'); balance.className = 'etp-card-balance'; balance.textContent = Number.isFinite(Number(card.balance)) && card.balance !== null ? '$' + Number(card.balance).toLocaleString() : '餘額未提供';
-    top.append(left, balance);
-    button.appendChild(top);
-    const balanceUpdated = document.createElement('div');
-    balanceUpdated.className = 'etp-card-updated';
+    const balance = document.createElement('div'); balance.className = 'etp-card-balance';
+    balance.textContent = card.balanceValid ? '$' + Number(card.balance).toLocaleString() : '餘額無效';
+    top.append(left, balance); button.appendChild(top);
+    const balanceUpdated = document.createElement('div'); balanceUpdated.className = 'etp-card-updated';
     balanceUpdated.textContent = '餘額更新時間：' + embeddedTicketFormatUpdatedAt(card.balanceUpdatedAt);
     button.appendChild(balanceUpdated);
     if (preview) {
@@ -4855,16 +5763,19 @@ function embeddedTicketRenderCards() {
       addMetric('預計儲值後餘額', '$' + preview.estimatedBalanceAfterAutoTopup.toLocaleString(), true, 'etp-card-topup');
       const updated = document.createElement('div'); updated.className = 'etp-card-updated etp-preview-wide';
       updated.textContent = '餘額資料更新時間：' + embeddedTicketFormatUpdatedAt(preview.balanceUpdatedAt);
-      details.appendChild(updated);
-      button.appendChild(details);
+      details.appendChild(updated); button.appendChild(details);
     } else {
       const unknown = document.createElement('div'); unknown.className = 'etp-card-updated';
-      unknown.textContent = card.balance == null || !Number.isFinite(Number(card.balance))
-        ? '餘額資料無效，請重新整理確認。'
-        : (embeddedTicketPreviewLoading.has(String(card.id)) ? '正式預估載入中…' : '正式預估尚未取得；點選此卡可重試。');
+      unknown.textContent = !card.cardIdValid ? '無法取得 cardId，不能查詢預估。'
+        : !card.balanceValid ? (card.balanceIssue || '電子票證雲端餘額無效，尚無法預估。')
+        : (embeddedTicketPreviewLoading.has(String(card.id)) ? '正式預估載入中…' : (card.previewError || '正式預估尚未取得；點選此卡可重試。'));
       button.appendChild(unknown);
+      if (card.cardIdValid && card.balanceValid && card.previewError && !embeddedTicketPreviewLoading.has(String(card.id))) {
+        const retry = document.createElement('span'); retry.className = 'etp-card-updated'; retry.textContent = '點選此卡重新預估'; button.appendChild(retry);
+      }
     }
     button.addEventListener('click', async () => {
+      if (!card.cardIdValid || !card.balanceValid) return;
       embeddedTicketSelectedCardId = card.id;
       embeddedTicketCardPickerExpanded = false;
       const latestPreview = embeddedTicketGetCardPreview(card);
@@ -4872,32 +5783,22 @@ function embeddedTicketRenderCards() {
       embeddedTicketRenderCards();
       if (!latestPreview) {
         if (embeddedTicketPreviewLoading.has(String(card.id))) {
-          embeddedTicketSetLoading('已選取此卡；電子票證正式預估仍在背景載入，完成前不能確認扣款。');
-          return;
+          embeddedTicketSetLoading('已選取此卡；電子票證正式預估仍在背景載入，完成前不能確認扣款。'); return;
         }
-        embeddedTicketSetLoading('已選取此卡；正式預估尚未取得，正在重新向電子票證管家查詢。');
-        embeddedTicketPreviewLoading.add(String(card.id));
-        try {
-          const retry = await embeddedTicketPostGas({
-            action: 'transit_preview_ledger_deduction', source: EMBEDDED_TICKET_SOURCE,
-            requestId: String(embeddedTicketRequest.requestId), cardId: String(card.id), amount: Number(embeddedTicketRequest.amount)
-          }, 12000);
-          const normalized = embeddedTicketNormalizeApiPreview(retry.preview, card);
-          if (!normalized) throw new Error('電子票證 API 回傳的正式預估資料無效。');
-          embeddedTicketCardPreviews[String(card.id)] = normalized;
-          await embeddedTicketSaveFormalPreview(embeddedTicketRequest, normalized);
-          document.getElementById('etp-load-message').textContent = '已取得此卡正式預估，可以確認扣款。';
-        } catch (error) {
-          document.getElementById('etp-load-message').textContent = '此卡正式預估失敗：' + (error.message || error) + '。請再次點選此卡重試。';
-        } finally {
-          embeddedTicketPreviewLoading.delete(String(card.id));
-        }
-      } else await embeddedTicketSaveFormalPreview(embeddedTicketRequest, latestPreview);
-      embeddedTicketRenderCards();
+        embeddedTicketSetLoading('已選取此卡；正在以 canonical requestId 重新查詢此卡正式預估。');
+        await embeddedTicketRetryCardPreview(card.id);
+      } else {
+        await embeddedTicketSaveFormalPreview(embeddedTicketRequest, latestPreview);
+        embeddedTicketRenderCards();
+      }
     });
     list.appendChild(button);
   });
-  if (!cards.length) embeddedTicketSetLoading('目前沒有可使用的卡片。');
+  if (!cards.length) {
+    const empty = document.createElement('div'); empty.className = 'etp-status';
+    empty.textContent = '正式 API 尚未回傳任何卡片。請查看診斷資料，或按「重新取得餘額／預估」。';
+    list.appendChild(empty);
+  }
   embeddedTicketApplyCardPickerState();
 }
 
@@ -4934,7 +5835,7 @@ async function embeddedTicketConfirmCurrentImpl() {
   let fresh;
   try { fresh = await embeddedTicketLoadFormalCardData(request); }
   catch (error) { embeddedTicketSetLoading('無法重新確認電子票證雲端餘額及預估：' + (error.message || error) + '。沒有執行扣款。'); return; }
-  embeddedTicketSnapshot = { ...(embeddedTicketSnapshot || {}), cards: fresh.cards.map(card => ({ id: card.id, name: card.name, type: card.type, balance: card.balance, balanceUpdatedAt: card.balanceUpdatedAt })) };
+  embeddedTicketSnapshot = { ...(embeddedTicketSnapshot || {}), cards: fresh.cards.map(card => ({ ...card })) };
   embeddedTicketCardPreviews = fresh.previews;
   const card = fresh.cards.find(item => String(item.id) === selectedCardId);
   const latestPreview = card && fresh.previews[selectedCardId];
@@ -4994,7 +5895,7 @@ async function embeddedTicketConfirmCurrentImpl() {
       execution = await embeddedTicketPostGas({
         action: 'transit_get_ledger_deduction_result', source: EMBEDDED_TICKET_SOURCE,
         requestId: String(request.requestId)
-      }, 12000);
+      }, 30000);
     } catch (queryError) {
       await embeddedTicketMarkFormalReview(request, 'unknown', '正式扣款請求逾時，結果查詢也未能完成。已保留原 requestId，請人工核對；不可重複扣款。');
       return;
@@ -5034,7 +5935,7 @@ async function embeddedTicketConfirmCurrentImpl() {
       const receipt = await embeddedTicketSaveFormalReceipt(request, execution.receipt, execution.data);
       embeddedTicketCloseModal();
       const topupText = receipt.actualAutoTopupAmount > 0 ? `；實際自動儲值 $${receipt.actualAutoTopupAmount.toLocaleString()}` : '';
-      embeddedTicketShowNotice(`電子票證管家已完成扣款：${receipt.cardId}，實際扣款 $${receipt.actualDeductedAmount.toLocaleString()}${topupText}。`);
+      embeddedTicketShowNotice(`電子票證管家已完成扣款：${receipt.cardId}，實際扣款 $${receipt.actualDeductedAmount.toLocaleString()}${topupText}。` + (embeddedTicketLastReceiptMirrorSyncError ? '完整收據已保留；個人 GAS 鏡像同步待補，請勿重複扣款。' : ''));
       embeddedTicketRenderQueueBadge();
       if (request.openLinePayAfterTicket === true) setTimeout(() => { window.location.href = 'https://line.me/R/pay/'; }, 250);
     } catch (saveError) {
@@ -5095,7 +5996,10 @@ function embeddedTicketRenderQueueBadgeSafe() {
 async function warmEmbeddedTicketCache() {
   embeddedTicketEnsureModal();
   embeddedTicketCleanupCancelledHandoffs();
-  if (navigator.onLine) embeddedTicketFlushDeleteOutbox();
+  if (navigator.onLine) {
+    embeddedTicketFlushDeleteOutbox();
+    embeddedTicketFlushCompletedReceiptMirrors();
+  }
   const warmSnapshot = embeddedTicketReadSnapshot();
   if (warmSnapshot) {
     const audit = embeddedTicketReconcileOutboxSnapshot(warmSnapshot);
@@ -5113,12 +6017,12 @@ async function warmEmbeddedTicketCache() {
     if (allowed) embeddedTicketRefreshFromCloud();
   });
 }
-window.addEventListener('online', () => { embeddedTicketClearDeleteRetry(true); embeddedTicketFlushDeleteOutbox(); embeddedTicketRetryOnReturn(); });
+window.addEventListener('online', () => { embeddedTicketClearDeleteRetry(true); embeddedTicketFlushDeleteOutbox(); embeddedTicketClearReceiptMirrorRetry(true); embeddedTicketFlushCompletedReceiptMirrors(); embeddedTicketRetryOnReturn(); });
 window.addEventListener('storage', event => { if (!event || !event.key || event.key === embeddedTicketQueueKey()) embeddedTicketRenderQueueBadge(); });
-window.addEventListener('pageshow', () => { embeddedTicketCleanupCancelledHandoffs(); embeddedTicketRenderQueueBadge(); if (navigator.onLine) { embeddedTicketFlushDeleteOutbox(); embeddedTicketRetryOnReturn(); } });
-window.addEventListener('focus', () => { if (navigator.onLine) { embeddedTicketFlushDeleteOutbox(); embeddedTicketRetryOnReturn(); } });
+window.addEventListener('pageshow', () => { embeddedTicketCleanupCancelledHandoffs(); embeddedTicketRenderQueueBadge(); if (navigator.onLine) { embeddedTicketFlushDeleteOutbox(); embeddedTicketFlushCompletedReceiptMirrors(); embeddedTicketRetryOnReturn(); } });
+window.addEventListener('focus', () => { if (navigator.onLine) { embeddedTicketFlushDeleteOutbox(); embeddedTicketFlushCompletedReceiptMirrors(); embeddedTicketRetryOnReturn(); } });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && navigator.onLine) { embeddedTicketFlushDeleteOutbox(); embeddedTicketRetryOnReturn(); }
+  if (document.visibilityState === 'visible' && navigator.onLine) { embeddedTicketFlushDeleteOutbox(); embeddedTicketFlushCompletedReceiptMirrors(); embeddedTicketRetryOnReturn(); }
 });
 window.addEventListener('load', () => { setTimeout(warmEmbeddedTicketCache, 400); });
 
